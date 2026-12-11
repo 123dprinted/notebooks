@@ -25,6 +25,11 @@ const _historySize = 10;
 const double minPenWidth = 1;
 const double maxPenWidth = 12;
 
+/// Eraser radius in page units at 100% zoom. It keeps the same size on
+/// screen at any zoom, so zooming in erases more finely.
+const double minEraserSize = 4;
+const double maxEraserSize = 60;
+
 /// Zoom 1 fits the page to the window width (at most 1000 px wide).
 const double minZoom = 0.5;
 const double maxZoom = 3.0;
@@ -85,6 +90,7 @@ class _NotebookScreenState extends State<NotebookScreen>
   late int _color;
   late List<int> _colorHistory;
   late double _width;
+  late double _eraserSize;
   late bool _fingerDraws;
 
   NoteStore get _store => widget.store;
@@ -104,6 +110,9 @@ class _NotebookScreenState extends State<NotebookScreen>
     _width = _store
         .setting<double>('penWidth', 3.5)
         .clamp(minPenWidth, maxPenWidth);
+    _eraserSize = _store
+        .setting<double>('eraserSize', 14)
+        .clamp(minEraserSize, maxEraserSize);
     _fingerDraws = _store.setting<bool>('fingerDraws', false);
     _zoom = _store.setting<double>('zoom', 1.0).clamp(minZoom, maxZoom);
     WidgetsBinding.instance.addObserver(this);
@@ -621,6 +630,13 @@ class _NotebookScreenState extends State<NotebookScreen>
     });
   }
 
+  void _changeEraserSize(double size) {
+    setState(() {
+      _eraserSize = size;
+      _tool = Tool.eraser;
+    });
+  }
+
   void _toggleFingerDraws() {
     setState(() => _fingerDraws = !_fingerDraws);
     _store.setSetting('fingerDraws', _fingerDraws);
@@ -647,7 +663,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       color: _color,
       width: _width,
       fingerDraws: _fingerDraws,
-      eraserRadius: 14 / _zoom,
+      eraserRadius: _eraserSize / _zoom,
     );
     return Scaffold(
       backgroundColor: Look.of(context).desk,
@@ -682,6 +698,11 @@ class _NotebookScreenState extends State<NotebookScreen>
             pageScale: _pageWidth(_zoom) / kPageWidth,
             onChanged: _changeWidth,
             onChangeEnd: (w) => _store.setSetting('penWidth', w),
+            erasing: !isPen,
+            eraserSize: _eraserSize,
+            eraserRadius: settings.eraserRadius,
+            onEraserChanged: _changeEraserSize,
+            onEraserChangeEnd: (r) => _store.setSetting('eraserSize', r),
           ),
           const _Divider(),
           IconButton(
@@ -1379,10 +1400,25 @@ class _WidthPicker extends StatefulWidget {
     required this.pageScale,
     required this.onChanged,
     required this.onChangeEnd,
+    required this.erasing,
+    required this.eraserSize,
+    required this.eraserRadius,
+    required this.onEraserChanged,
+    required this.onEraserChangeEnd,
   });
 
   final double width;
   final int color;
+
+  /// With the eraser selected, this sets the eraser's size instead.
+  final bool erasing;
+
+  /// The eraser setting (radius at 100% zoom) and its radius right now,
+  /// in page units.
+  final double eraserSize;
+  final double eraserRadius;
+  final ValueChanged<double> onEraserChanged;
+  final ValueChanged<double> onEraserChangeEnd;
 
   /// Screen pixels per page unit, so the preview matches the page.
   final double pageScale;
@@ -1399,6 +1435,10 @@ class _WidthPickerState extends State<_WidthPicker> {
   @override
   Widget build(BuildContext context) {
     final color = Color(widget.color);
+    final scheme = Theme.of(context).colorScheme;
+    final erasing = widget.erasing;
+    // The eraser's size on screen, as drawn on the page while erasing.
+    final eraserPx = widget.eraserRadius * widget.pageScale;
     return MenuAnchor(
       controller: _menu,
       alignmentOffset: const Offset(0, 4),
@@ -1410,50 +1450,117 @@ class _WidthPickerState extends State<_WidthPicker> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  height: 48,
-                  child: CustomPaint(
-                    painter: _WidthPreviewPainter(
-                      widget.width,
-                      widget.color,
-                      widget.pageScale,
+                if (erasing) ...[
+                  Text(
+                    'Eraser size',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  SizedBox(
+                    height: 100,
+                    child: CustomPaint(
+                      painter: _EraserPreviewPainter(eraserPx, scheme.outline),
                     ),
                   ),
-                ),
-                Slider(
-                  value: widget.width,
-                  min: minPenWidth,
-                  max: maxPenWidth,
-                  label: widget.width.toStringAsFixed(1),
-                  onChanged: widget.onChanged,
-                  onChangeEnd: widget.onChangeEnd,
-                ),
+                  Slider(
+                    value: widget.eraserSize,
+                    min: minEraserSize,
+                    max: maxEraserSize,
+                    onChanged: widget.onEraserChanged,
+                    onChangeEnd: widget.onEraserChangeEnd,
+                  ),
+                ] else ...[
+                  SizedBox(
+                    height: 48,
+                    child: CustomPaint(
+                      painter: _WidthPreviewPainter(
+                        widget.width,
+                        widget.color,
+                        widget.pageScale,
+                      ),
+                    ),
+                  ),
+                  Slider(
+                    value: widget.width,
+                    min: minPenWidth,
+                    max: maxPenWidth,
+                    label: widget.width.toStringAsFixed(1),
+                    onChanged: widget.onChanged,
+                    onChangeEnd: widget.onChangeEnd,
+                  ),
+                ],
               ],
             ),
           ),
         ),
       ],
       builder: (context, controller, _) => IconButton(
-        tooltip: 'Line width',
+        tooltip: erasing ? 'Eraser size' : 'Line width',
         onPressed: () =>
             controller.isOpen ? controller.close() : controller.open(),
         icon: SizedBox(
           width: 24,
           height: 24,
           child: Center(
-            child: Container(
-              width: 22,
-              height: (widget.width * 0.8 + 1).clamp(1.5, 10.0),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(5),
-              ),
-            ),
+            child: erasing
+                ? Container(
+                    width: _eraserIconSize(widget.eraserSize),
+                    height: _eraserIconSize(widget.eraserSize),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: IconTheme.of(context).color ?? scheme.onSurface,
+                        width: 1.5,
+                      ),
+                    ),
+                  )
+                : Container(
+                    width: 22,
+                    height: (widget.width * 0.8 + 1).clamp(1.5, 10.0),
+                    decoration: BoxDecoration(
+                      color: color,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                  ),
           ),
         ),
       ),
     );
   }
+}
+
+/// 6–22 px: the toolbar icon grows with the eraser.
+double _eraserIconSize(double size) =>
+    6 + 16 * (size - minEraserSize) / (maxEraserSize - minEraserSize);
+
+/// The eraser at its real size on screen, over a sample line.
+class _EraserPreviewPainter extends CustomPainter {
+  _EraserPreviewPainter(this.radius, this.color);
+
+  final double radius;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = math.min(this.radius, size.shortestSide / 2 - 1);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = color.withValues(alpha: 0.18),
+    );
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_EraserPreviewPainter old) =>
+      old.radius != radius || old.color != color;
 }
 
 /// A sample squiggle at the chosen width, drawn like a real stroke.

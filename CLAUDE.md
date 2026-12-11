@@ -25,8 +25,12 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 
 - `lib/models.dart`: `Stroke` (flat x,y,pressure list in page coordinates), `NotebookPage`,
   `Notebook`, `PaperStyle`. Pages use a fixed 1000 × 1294 coordinate space (US Letter ratio).
-- `lib/editing.dart`: `EditAction` (stroke added / strokes erased, with indices), `History`
-  (undo/redo), `eraseAlong`, `clearPage`. Undo is per notebook, keyed by page id.
+- `lib/editing.dart`: `EditAction` (stroke added / strokes removed with indices / `replace`:
+  whole-page before/after snapshot, used for one eraser swipe), `History` (undo/redo),
+  `eraseAlong`, `clearPage`. Undo is per notebook, keyed by page id. The eraser is partial
+  (2026-12-11), like a real eraser: `Stroke.eraseNear` resamples the stroke and cuts out points
+  within reach of the eraser's path (radius + 0.75 × width, the ink's max half-width), leaving
+  the rest as new strokes; single-point leftovers are dropped.
 - `lib/storage.dart`: `NoteStore` saves to IndexedDB through `hive_ce` boxes `notebooks`, `pages`
   and `settings` (JSON strings). It also does backup export/parse/import (JSON, `"app": "class_notes"`).
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
@@ -34,7 +38,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   for the stroke in progress, the eraser).
 - `lib/notebook_screen.dart`: one-row toolbar in the app bar (pen, eraser, color wheel menu
   with brightness bar and "Recent" colors (setting `colorHistory`, comma-separated ARGB ints, saved
-  when the menu closes), width slider menu, fingers toggle, zoom −/%/+, undo/redo), debounced autosave (600 ms, plus on
+  when the menu closes), width slider menu (with the eraser selected it is the eraser size
+  slider instead: setting `eraserSize`, radius in page units at 100% zoom, 4–60, divided by
+  zoom so it stays the same size on screen), fingers toggle, zoom −/%/+, undo/redo), debounced autosave (600 ms, plus on
   app hide). Pages sit side by side in a horizontal `ListView` (inside a vertical scroll view);
   `_PageSnapPhysics` flips one page on a quick swipe (over `_flipVelocity`) while a page fits
   the window (`_flipTarget`). A flip moves exactly one page from where the drag began

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:class_notes/editing.dart';
 import 'package:class_notes/models.dart';
@@ -24,22 +25,59 @@ void main() {
     expect(s.hitTest(const Offset(50, 40), 4), isFalse);
   });
 
-  test('eraser removes touched strokes and undo restores order', () {
+  test('eraser cuts only what it touches, like a real eraser', () {
     final a = line(0, 0, 100, 0);
     final b = line(0, 100, 100, 100);
     final c = line(0, 200, 100, 200);
     final page = NotebookPage(id: 'p', strokes: [a, b, c]);
+    final before = List.of(page.strokes);
 
-    // Sweep down across all three strokes along x = 50.
-    final removed =
-        eraseAlong(page, const Offset(50, -10), const Offset(50, 150), 10);
-    expect(page.strokes, [c]);
+    // Sweep down along x = 50, across a and b but not c.
+    final changed = eraseAlong(
+      page,
+      const Offset(50, -10),
+      const Offset(50, 150),
+      10,
+    );
+    expect(changed, isTrue);
+    // a and b are each cut in two; c is untouched (the same object).
+    expect(page.strokes, hasLength(5));
+    expect(page.strokes.last, same(c));
+    // reach = 10 + 3 * 0.75 = 12.25, so the gap is about x 37.75..62.25.
+    for (final piece in page.strokes.take(4)) {
+      final xs = [for (var i = 0; i < piece.length; i++) piece.pointAt(i).dx];
+      final nearest = xs.map((x) => (x - 50).abs()).reduce(math.min);
+      expect(nearest, greaterThan(12.25));
+      expect(nearest, lessThan(12.25 + 4));
+      expect(piece.color, a.color);
+      expect(piece.width, a.width);
+    }
+    final leftEnds = page.strokes.take(4).map((s) => s.bounds.left).toList();
+    expect(leftEnds.where((x) => x == 0), hasLength(2));
 
-    final action = EditAction.erase('p', removed);
+    // One swipe is one undo step.
+    final action = EditAction.replace('p', before, page.strokes);
     action.revert(page);
     expect(page.strokes, [a, b, c]);
     action.apply(page);
-    expect(page.strokes, [c]);
+    expect(page.strokes, hasLength(5));
+  });
+
+  test('eraser removes a small mark entirely and ignores far strokes', () {
+    final dot = Stroke(color: 0xFF000000, width: 3)..add(50, 50, 0.5);
+    final short = line(48, 60, 52, 60);
+    final far = line(500, 500, 600, 600);
+    final page = NotebookPage(id: 'p', strokes: [dot, short, far]);
+    expect(
+      eraseAlong(page, const Offset(50, 50), const Offset(50, 60), 10),
+      isTrue,
+    );
+    expect(page.strokes, [far]);
+    expect(
+      eraseAlong(page, const Offset(0, 0), const Offset(10, 10), 10),
+      isFalse,
+    );
+    expect(page.strokes, [far]);
   });
 
   test('clear page is undoable', () {
@@ -65,18 +103,27 @@ void main() {
   });
 
   test('backup parsing rejects other files', () {
-    expect(() => NoteStore.parseBackup('{"hello": 1}'),
-        throwsFormatException);
+    expect(() => NoteStore.parseBackup('{"hello": 1}'), throwsFormatException);
     expect(() => NoteStore.parseBackup('not json'), throwsFormatException);
     final nb = Notebook(
-      id: 'n', name: 'Bio', color: 1, paper: PaperStyle.grid,
-      pageIds: ['p'], createdAt: 0, updatedAt: 0,
+      id: 'n',
+      name: 'Bio',
+      color: 1,
+      paper: PaperStyle.grid,
+      pageIds: ['p'],
+      createdAt: 0,
+      updatedAt: 0,
     );
     final text = jsonEncode({
       'app': 'class_notes',
       'version': 1,
       'notebooks': [
-        {...nb.toJson(), 'pages': [NotebookPage(id: 'p', strokes: [line(0, 0, 1, 1)]).toJson()]},
+        {
+          ...nb.toJson(),
+          'pages': [
+            NotebookPage(id: 'p', strokes: [line(0, 0, 1, 1)]).toJson(),
+          ],
+        },
       ],
     });
     final items = NoteStore.parseBackup(text);

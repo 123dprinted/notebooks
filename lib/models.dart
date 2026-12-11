@@ -83,6 +83,65 @@ class Stroke {
     return false;
   }
 
+  /// Erases the parts of this stroke within [reach] of the segment from
+  /// [a] to [b] (an eraser moving from a to b), like a real eraser.
+  /// Returns the pieces that are left (possibly none), or null if the
+  /// eraser didn't touch the stroke.
+  List<Stroke>? eraseNear(Offset a, Offset b, double reach) {
+    if (length == 0) return null;
+    final sweep = Rect.fromPoints(a, b).inflate(reach);
+    if (!bounds.overlaps(sweep)) return null;
+
+    // Add points along long segments, so the cut lands close to the
+    // eraser's edge however far apart the recorded points are.
+    final step = (reach / 4).clamp(0.5, 4.0);
+    final dense = <double>[points[0], points[1], points[2]];
+    for (var i = 1; i < length; i++) {
+      final from = pointAt(i - 1), to = pointAt(i);
+      final pFrom = points[i * 3 - 1], pTo = points[i * 3 + 2];
+      final n = ((to - from).distance / step).ceil();
+      for (var k = 1; k <= n; k++) {
+        final t = k / n;
+        final q = Offset.lerp(from, to, t)!;
+        dense
+          ..add(q.dx)
+          ..add(q.dy)
+          ..add(pFrom + (pTo - pFrom) * t);
+      }
+    }
+
+    final count = dense.length ~/ 3;
+    final keep = List<bool>.generate(
+      count,
+      (i) =>
+          _distanceToSegment(Offset(dense[i * 3], dense[i * 3 + 1]), a, b) >
+          reach,
+    );
+    if (keep.every((k) => k)) return null;
+
+    // Each run of points outside the eraser becomes its own stroke. A run
+    // of a single point is a leftover speck, so it goes too.
+    final pieces = <Stroke>[];
+    var start = -1;
+    for (var i = 0; i <= count; i++) {
+      final kept = i < count && keep[i];
+      if (kept && start < 0) start = i;
+      if (!kept && start >= 0) {
+        if (i - start >= 2) {
+          pieces.add(
+            Stroke(
+              color: color,
+              width: width,
+              points: dense.sublist(start * 3, i * 3),
+            ),
+          );
+        }
+        start = -1;
+      }
+    }
+    return pieces;
+  }
+
   Map<String, dynamic> toJson() => {
     'c': color,
     'w': width,

@@ -70,7 +70,10 @@ class _PageCanvasState extends State<PageCanvas> {
   Tool? _activeTool;
   double _scale = 1;
   Offset? _lastErase;
-  List<(int, Stroke)> _erased = [];
+
+  /// The page's strokes when the current eraser swipe began, for undo.
+  List<Stroke>? _eraseBefore;
+  bool _erasedAny = false;
 
   @override
   void initState() {
@@ -155,7 +158,8 @@ class _PageCanvasState extends State<PageCanvas> {
         e.kind == PointerDeviceKind.invertedStylus;
     _activeTool = eraser ? Tool.eraser : Tool.pen;
     if (eraser) {
-      _erased = [];
+      _eraseBefore = List.of(widget.model.page.strokes);
+      _erasedAny = false;
       _lastErase = pos;
       _eraseTo(pos);
     } else {
@@ -184,7 +188,7 @@ class _PageCanvasState extends State<PageCanvas> {
 
   void _eraseTo(Offset pos) {
     final radius = widget.settings.eraserRadius;
-    final removed = eraseAlong(
+    final changed = eraseAlong(
       widget.model.page,
       _lastErase ?? pos,
       pos,
@@ -194,8 +198,8 @@ class _PageCanvasState extends State<PageCanvas> {
     _live.eraser = pos;
     _live.eraserRadius = radius;
     _live.update();
-    if (removed.isNotEmpty) {
-      _erased.addAll(removed);
+    if (changed) {
+      _erasedAny = true;
       widget.model.changed();
     }
   }
@@ -206,13 +210,19 @@ class _PageCanvasState extends State<PageCanvas> {
     _pointerKind = null;
     widget.penDown.value = false;
     if (_activeTool == Tool.eraser) {
-      if (_erased.isNotEmpty) {
+      final before = _eraseBefore;
+      if (_erasedAny && before != null) {
         widget.onAction(
           widget.model,
-          EditAction.erase(widget.model.page.id, _erased),
+          EditAction.replace(
+            widget.model.page.id,
+            before,
+            widget.model.page.strokes,
+          ),
         );
       }
-      _erased = [];
+      _eraseBefore = null;
+      _erasedAny = false;
       _lastErase = null;
       _live.eraser = null;
     } else {

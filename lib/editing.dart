@@ -2,20 +2,42 @@ import 'dart:ui';
 
 import 'models.dart';
 
-/// One undoable change to a page: a stroke drawn, or strokes erased.
-/// [removed] holds each erased stroke with the index it had when removed,
+/// One undoable change to a page: a stroke drawn, strokes removed, or the
+/// page's strokes replaced (an eraser swipe that cut strokes into pieces).
+/// [removed] holds each removed stroke with the index it had when removed,
 /// in removal order.
 class EditAction {
   EditAction.add(this.pageId, Stroke stroke)
     : added = stroke,
-      removed = const [];
-  EditAction.erase(this.pageId, this.removed) : added = null;
+      removed = const [],
+      _before = null,
+      _after = null;
+  EditAction.erase(this.pageId, this.removed)
+    : added = null,
+      _before = null,
+      _after = null;
+
+  /// The page's strokes went from [before] to [after]. Both lists share
+  /// the unchanged [Stroke] objects, so this costs little memory.
+  EditAction.replace(this.pageId, List<Stroke> before, List<Stroke> after)
+    : added = null,
+      removed = const [],
+      _before = List.unmodifiable(before),
+      _after = List.unmodifiable(after);
 
   final String pageId;
   final Stroke? added;
   final List<(int, Stroke)> removed;
+  final List<Stroke>? _before;
+  final List<Stroke>? _after;
 
   void apply(NotebookPage page) {
+    if (_after case final after?) {
+      page.strokes
+        ..clear()
+        ..addAll(after);
+      return;
+    }
     final stroke = added;
     if (stroke != null) page.strokes.add(stroke);
     for (final (_, s) in removed) {
@@ -24,6 +46,12 @@ class EditAction {
   }
 
   void revert(NotebookPage page) {
+    if (_before case final before?) {
+      page.strokes
+        ..clear()
+        ..addAll(before);
+      return;
+    }
     final stroke = added;
     if (stroke != null) page.strokes.remove(stroke);
     for (final (index, s) in removed.reversed) {
@@ -68,28 +96,21 @@ class History {
   }
 }
 
-/// Removes every stroke the eraser touches while moving from [from] to [to],
-/// returning what was removed (index at removal time, stroke).
-List<(int, Stroke)> eraseAlong(
-  NotebookPage page,
-  Offset from,
-  Offset to,
-  double radius,
-) {
-  final removed = <(int, Stroke)>[];
-  final distance = (to - from).distance;
-  final steps = (distance / (radius / 2)).ceil().clamp(1, 200);
-  for (var step = 0; step <= steps; step++) {
-    final point = Offset.lerp(from, to, step / steps)!;
-    for (var i = page.strokes.length - 1; i >= 0; i--) {
-      final s = page.strokes[i];
-      if (s.hitTest(point, radius)) {
-        page.strokes.removeAt(i);
-        removed.add((i, s));
-      }
-    }
+/// Erases the ink under an eraser of [radius] moving from [from] to [to],
+/// like a real eraser: touched strokes are cut, and the pieces outside
+/// the eraser stay. Returns whether anything changed.
+bool eraseAlong(NotebookPage page, Offset from, Offset to, double radius) {
+  var changed = false;
+  for (var i = page.strokes.length - 1; i >= 0; i--) {
+    final stroke = page.strokes[i];
+    // Ink is drawn up to 1.45 × width wide (full pressure, see
+    // pressureFactor), so reach the edge of the ink, not just its middle.
+    final pieces = stroke.eraseNear(from, to, radius + stroke.width * 0.75);
+    if (pieces == null) continue;
+    page.strokes.replaceRange(i, i + 1, pieces);
+    changed = true;
   }
-  return removed;
+  return changed;
 }
 
 /// Removes all strokes from [page] as one undoable erase.
