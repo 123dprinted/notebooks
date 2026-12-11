@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -29,10 +31,50 @@ class ToolSettings {
 }
 
 /// A page plus a way to tell painters it changed.
+///
+/// It also keeps the page's paper and ink recorded as a [ui.Picture] in page
+/// coordinates. Painting replays it at any size, so a zoom (which repaints
+/// every frame during a pinch) doesn't rebuild every stroke's path.
 class PageModel extends ChangeNotifier {
   PageModel(this.page);
   final NotebookPage page;
-  void changed() => notifyListeners();
+
+  ui.Picture? _picture;
+  PaperStyle? _pictureFor;
+
+  /// Call after changing [page]'s strokes.
+  void changed() {
+    _dropPicture();
+    notifyListeners();
+  }
+
+  ui.Picture picture(PaperStyle paper) {
+    final cached = _picture;
+    if (cached != null && _pictureFor == paper) return cached;
+    _dropPicture();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(
+      recorder,
+      const Rect.fromLTWH(0, 0, kPageWidth, kPageHeight),
+    );
+    paintPaper(canvas, paper);
+    for (final stroke in page.strokes) {
+      paintStroke(canvas, stroke);
+    }
+    _pictureFor = paper;
+    return _picture = recorder.endRecording();
+  }
+
+  void _dropPicture() {
+    _picture?.dispose();
+    _picture = null;
+  }
+
+  @override
+  void dispose() {
+    _dropPicture();
+    super.dispose();
+  }
 }
 
 /// One sheet of paper you can draw on. Apple Pencil (and mouse) always
@@ -290,10 +332,7 @@ class _PagePainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     canvas.scale(scale);
-    paintPaper(canvas, paper);
-    for (final stroke in model.page.strokes) {
-      paintStroke(canvas, stroke);
-    }
+    canvas.drawPicture(model.picture(paper));
     canvas.restore();
   }
 

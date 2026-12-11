@@ -72,7 +72,6 @@ class _NotebookScreenState extends State<NotebookScreen>
   bool _deletedElsewhere = false;
   final _penDown = ValueNotifier<bool>(false);
   final _pinching = ValueNotifier<bool>(false);
-  final _preview = ValueNotifier<Matrix4>(Matrix4.identity());
   // They start with the first page in view (see [_pageOffset]); the
   // viewport size is known by the time they attach.
   late final _hScroll = _StartOffsetController(() => _pageOffset(0));
@@ -126,7 +125,6 @@ class _NotebookScreenState extends State<NotebookScreen>
     _save();
     _penDown.dispose();
     _pinching.dispose();
-    _preview.dispose();
     _hScroll.dispose();
     _vScroll.dispose();
     for (final p in _pages) {
@@ -435,7 +433,7 @@ class _NotebookScreenState extends State<NotebookScreen>
 
   /// Sets the zoom so the spot at [from] in the window moves to [to]
   /// (for a button, both are the window's center).
-  void _setZoom(double zoom, {Offset? from, Offset? to}) {
+  void _setZoom(double zoom, {Offset? from, Offset? to, bool save = true}) {
     zoom = zoom.clamp(minZoom, maxZoom);
     from ??= _viewport.center(Offset.zero);
     to ??= from;
@@ -461,7 +459,7 @@ class _NotebookScreenState extends State<NotebookScreen>
     }
     if (zoom != _zoom) {
       setState(() => _zoom = zoom);
-      _store.setSetting('zoom', zoom);
+      if (save) _store.setSetting('zoom', zoom);
     }
   }
 
@@ -558,16 +556,18 @@ class _NotebookScreenState extends State<NotebookScreen>
       pinch
         ..active = true
         ..startFocal = focal
-        ..startSpan = span;
+        ..focal = focal
+        ..startSpan = span
+        ..startZoom = _zoom;
     }
-    final zoom = (_zoom * span / pinch.startSpan).clamp(minZoom, maxZoom);
-    final s = zoom / _zoom;
-    pinch
-      ..zoom = zoom
-      ..focal = focal;
-    final t = focal - pinch.startFocal * s;
-    _preview.value = Matrix4.diagonal3Values(s, s, 1)
-      ..setTranslationRaw(t.dx, t.dy, 0);
+    // Zoom for real on every move (not a scaled snapshot), so pages that
+    // come into view while zooming out are drawn right away. The point
+    // under the fingers stays under them.
+    final zoom = (pinch.startZoom * span / pinch.startSpan)
+        .clamp(minZoom, maxZoom)
+        .toDouble();
+    _setZoom(zoom, from: pinch.focal, to: focal, save: false);
+    pinch.focal = focal;
   }
 
   void _pointerUp(PointerEvent e) {
@@ -583,10 +583,15 @@ class _NotebookScreenState extends State<NotebookScreen>
     final pinch = _pinch;
     if (pinch == null) return;
     _pinch = null;
-    if (commit && pinch.active) {
-      _setZoom(pinch.zoom, from: pinch.startFocal, to: pinch.focal);
+    if (pinch.active) {
+      if (commit) {
+        _store.setSetting('zoom', _zoom);
+      } else {
+        // The pencil came down mid-pinch, so it was probably a resting
+        // palm: put the view back where the pinch started.
+        _setZoom(pinch.startZoom, from: pinch.focal, to: pinch.startFocal);
+      }
     }
-    _preview.value = Matrix4.identity();
     _pinching.value = false;
   }
 
@@ -789,33 +794,28 @@ class _NotebookScreenState extends State<NotebookScreen>
               thickness: thickness,
               notificationPredicate: (n) =>
                   n.depth == 1 && n.metrics.axis == Axis.horizontal,
-              child: ValueListenableBuilder<Matrix4>(
-                valueListenable: _preview,
-                builder: (context, matrix, child) =>
-                    Transform(transform: matrix, child: child),
-                child: SingleChildScrollView(
-                  controller: _vScroll,
-                  physics: locked ? never : null,
-                  child: SizedBox(
-                    height: _stripHeight(pageWidth),
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onStripScroll,
-                      child: ListView.builder(
-                        controller: _hScroll,
-                        scrollDirection: Axis.horizontal,
-                        physics: locked ? never : _PageSnapPhysics(_flipTarget),
-                        padding: EdgeInsets.symmetric(
-                          horizontal: _endPad(pageWidth),
-                        ),
-                        itemCount: _stripItems,
-                        // Exact sizes, so the strip's length is known even
-                        // for pages that aren't built yet (zoom relies on it).
-                        itemExtentBuilder: (i, _) => _itemExtent(pageWidth),
-                        itemBuilder: (context, i) {
-                          if (i == _pages.length) return _blankItem(pageWidth);
-                          return _pageItem(i, settings, pageWidth);
-                        },
+              child: SingleChildScrollView(
+                controller: _vScroll,
+                physics: locked ? never : null,
+                child: SizedBox(
+                  height: _stripHeight(pageWidth),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onStripScroll,
+                    child: ListView.builder(
+                      controller: _hScroll,
+                      scrollDirection: Axis.horizontal,
+                      physics: locked ? never : _PageSnapPhysics(_flipTarget),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: _endPad(pageWidth),
                       ),
+                      itemCount: _stripItems,
+                      // Exact sizes, so the strip's length is known even
+                      // for pages that aren't built yet (zoom relies on it).
+                      itemExtentBuilder: (i, _) => _itemExtent(pageWidth),
+                      itemBuilder: (context, i) {
+                        if (i == _pages.length) return _blankItem(pageWidth);
+                        return _pageItem(i, settings, pageWidth);
+                      },
                     ),
                   ),
                 ),
@@ -1038,7 +1038,7 @@ class _Pinch {
   Offset startFocal;
   double startSpan;
   Offset focal;
-  double zoom = 1;
+  double startZoom = 1;
 
   bool uses(int pointer) => pointer == a || pointer == b;
 }

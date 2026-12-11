@@ -51,8 +51,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   the last page has strokes, a faded blank page follows it, and when scrolling stops with it in
   the middle of the window it becomes a real page (`_onStripScrollEnd`). "Insert page after" is
   also only allowed after a written page. Zoom (0.5×–3×,
-  setting `zoom`): two-finger pinch previews with a `Transform`, then on release relays out at the
-  new page width and sets offsets with `correctPixels`, using fixed sizes (`_edgePad`,
+  setting `zoom`): a two-finger pinch zooms live: every move calls `_setZoom` (relayout at the
+  new page width, offsets set with `correctPixels`, the point under the fingers kept under them;
+  saved on release). A pencil touching down mid-pinch is treated as a palm and restores the
+  starting zoom. To stay fast, `PageModel` caches each page's paper and ink as a `ui.Picture`
+  (dropped in `changed()`), which `_PagePainter` replays at any size. Layout uses fixed sizes (`_edgePad`,
   `_sideGap`, `_labelHeight`; `itemExtentBuilder` gives every item the same extent). Keep those in
   sync with the layout.
 - `lib/home_screen.dart`: notebook shelf, create/edit dialog, backup dialog, the palette
