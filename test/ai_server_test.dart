@@ -1,0 +1,211 @@
+// Ask AI end to end: the app's ServerAiHelper → the real server (server/bin)
+// → a stand-in for the Claude API that records what it was sent.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:class_notes/ai.dart';
+import 'package:class_notes/ai_server.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+late Directory tmp;
+late Process server;
+late HttpServer fakeClaude;
+late Uri base;
+late File keyFile;
+
+/// What the stand-in answers next: status and JSON body.
+var reply = (200, <String, Object?>{});
+final received = <(HttpHeaders, Map)>[];
+
+String get dart {
+  final root = Platform.environment['FLUTTER_ROOT'];
+  final candidate = root == null ? null : File('$root/bin/dart');
+  return candidate != null && candidate.existsSync() ? candidate.path : 'dart';
+}
+
+final image = AiImage(
+  png: Uint8List.fromList([137, 80, 78, 71, 1, 2, 3]),
+  width: 10,
+  height: 5,
+);
+
+Map<String, Object?> message(String text, {String stop = 'end_turn'}) => {
+  'type': 'message',
+  'role': 'assistant',
+  'model': 'claude-opus-5-5',
+  'content': [
+    {'type': 'thinking', 'thinking': '', 'signature': 'x'},
+    {'type': 'text', 'text': text},
+  ],
+  'stop_reason': stop,
+};
+
+void main() {
+  setUpAll(() async {
+    tmp = await Directory.systemTemp.createTemp('class_notes_ai_test');
+    keyFile = File('${tmp.path}/key');
+    fakeClaude = await HttpServer.bind('127.0.0.1', 0);
+    fakeClaude.listen((req) async {
+      final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
+      received.add((req.headers, body));
+      req.response
+        ..statusCode = reply.$1
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(reply.$2));
+      await req.response.close();
+    });
+    final web = await Directory('${tmp.path}/web').create();
+    server = await Process.start(
+      dart,
+      [
+        'run',
+        'server/bin/class_notes_server.dart',
+        '--web',
+        web.path,
+        '--data',
+        '${tmp.path}/data',
+        '--port',
+        '0',
+        '--ai-key-file',
+        keyFile.path,
+        '--anthropic-url',
+        'http://127.0.0.1:${fakeClaude.port}/',
+      ],
+      environment: {'ANTHROPIC_API_KEY': ''},
+    );
+    server.stderr.transform(utf8.decoder).listen(stderr.write);
+    final ready = Completer<Uri>();
+    server.stdout.transform(utf8.decoder).listen((text) {
+      final match = RegExp(r'http://[\d.]+:\d+').firstMatch(text);
+      if (match != null && !ready.isCompleted) {
+        ready.complete(Uri.parse('${match[0]}/'));
+      }
+    });
+    base = await ready.future.timeout(const Duration(seconds: 60));
+  });
+
+  tearDownAll(() async {
+    server.kill();
+    await fakeClaude.close(force: true);
+    await tmp.delete(recursive: true);
+  });
+
+  test('without a key, the app says Claude isn\'t set up', () async {
+    final ai = ServerAiHelper(baseUri: base);
+    await ai.check();
+    expect(ai.isConnected, isFalse);
+    await expectLater(
+      ai.ask(AiRequest(image: image, history: const [], prompt: 'Hi')),
+      throwsA(
+        isA<AiException>().having(
+          (e) => e.message,
+          'message',
+          contains('API key'),
+        ),
+      ),
+    );
+    expect(received, isEmpty);
+  });
+
+  test(
+    'a question goes to Claude with the image, and the answer comes back',
+    () async {
+      await keyFile.writeAsString('test-key-123\n');
+      final ai = ServerAiHelper(baseUri: base);
+      await ai.check();
+      expect(ai.isConnected, isTrue);
+
+      reply = (200, message('Next, integrate x² to get x³/3.'));
+      final answer = await ai.ask(
+        AiRequest(
+          image: image,
+          history: const [
+            AiTurn.user('What is this?'),
+            AiTurn.assistant('An integral.'),
+          ],
+          prompt: 'What\'s the next step?',
+        ),
+      );
+      expect(answer, 'Next, integrate x² to get x³/3.');
+
+      final (headers, body) = received.last;
+      expect(headers.value('x-api-key'), 'test-key-123');
+      expect(headers.value('anthropic-version'), isNotNull);
+      expect(
+        headers.value('anthropic-beta'),
+        'server-side-fallback-2026-07-01',
+      );
+      expect(body['model'], 'claude-opus-5-5');
+      expect(body['fallbacks'], 'default');
+      expect(body['thinking'], {'type': 'adaptive'});
+      expect(body['system'], aiInstructions);
+      final messages = body['messages'] as List;
+      expect(
+        [for (final m in messages) (m as Map)['role']],
+        ['user', 'assistant', 'user'],
+      );
+      final first = (messages[0] as Map)['content'] as List;
+      expect((first[0] as Map)['type'], 'image');
+      expect(
+        ((first[0] as Map)['source'] as Map)['data'],
+        base64Encode(image.png),
+      );
+      expect((first[1] as Map)['text'], 'What is this?');
+      expect(
+        (((messages[2] as Map)['content'] as List).single as Map)['text'],
+        'What\'s the next step?',
+      );
+    },
+  );
+
+  test('a refusal and a rejected key give readable messages', () async {
+    final ai = ServerAiHelper(baseUri: base);
+    final request = AiRequest(image: image, history: const [], prompt: 'Hi');
+
+    reply = (200, {...message(''), 'content': [], 'stop_reason': 'refusal'});
+    await expectLater(
+      ai.ask(request),
+      throwsA(
+        isA<AiException>().having(
+          (e) => e.message,
+          'message',
+          contains('declined'),
+        ),
+      ),
+    );
+
+    reply = (
+      401,
+      {
+        'type': 'error',
+        'error': {
+          'type': 'authentication_error',
+          'message': 'invalid x-api-key',
+        },
+      },
+    );
+    await expectLater(
+      ai.ask(request),
+      throwsA(
+        isA<AiException>().having(
+          (e) => e.message,
+          'message',
+          contains('rejected'),
+        ),
+      ),
+    );
+  });
+
+  test('an answer cut off by the length limit says so', () async {
+    final ai = ServerAiHelper(baseUri: base);
+    reply = (200, message('Step one is', stop: 'max_tokens'));
+    final answer = await ai.ask(
+      AiRequest(image: image, history: const [], prompt: 'Explain'),
+    );
+    expect(answer, startsWith('Step one is'));
+    expect(answer, contains('cut off'));
+  });
+}

@@ -1,0 +1,249 @@
+// Ask AI: passes a question about a selected part of a notebook page on to
+// Claude (the Messages API) and returns the answer. Dart has no official
+// Anthropic SDK, so this is plain HTTP with dart:io.
+//
+// Request body (from the app's ServerAiHelper):
+//   {"instructions": system prompt,
+//    "image": base64 PNG of the selection,
+//    "history": [{"role": "user" | "assistant", "text": ...}, ...],
+//    "prompt": the new question}
+// The image goes with the conversation's first question, so a follow-up
+// sends the same image again; the conversation is short, so that's fine.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+const aiModel = 'claude-opus-5-5';
+
+/// The student sees this when the server has no API key.
+const aiNotSetUp =
+    'Claude isn\'t set up on the server yet: it needs an Anthropic API key '
+    '(see "Ask AI" in the README).';
+
+const _maxImageChars = 12 * 1024 * 1024;
+const _maxTurns = 60;
+const _maxText = 20000;
+
+class ClaudeProxy {
+  ClaudeProxy({required this.keyFile, Uri? api})
+    : _messages = (api ?? Uri.parse('https://api.anthropic.com/')).resolve(
+        'v1/messages',
+      );
+
+  /// Holds the API key (one line). ANTHROPIC_API_KEY takes precedence.
+  final File keyFile;
+  final Uri _messages;
+  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+
+  Future<String?> _key() async {
+    final env = Platform.environment['ANTHROPIC_API_KEY']?.trim();
+    if (env != null && env.isNotEmpty) return env;
+    try {
+      final key = (await keyFile.readAsString()).trim();
+      return key.isEmpty ? null : key;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  Future<bool> isConfigured() async => await _key() != null;
+
+  /// Answers [body] (the decoded request JSON). Returns the HTTP status
+  /// and the JSON to send back to the app.
+  Future<(int, Map<String, Object?>)> ask(Object? body) async {
+    final request = _buildRequest(body);
+    if (request == null) {
+      return (400, {'error': 'The question couldn\'t be read.'});
+    }
+    final key = await _key();
+    if (key == null) return (503, {'error': aiNotSetUp});
+
+    // Overloaded or rate-limited: try again a couple of times, briefly.
+    const waits = [Duration(seconds: 2), Duration(seconds: 6)];
+    for (var attempt = 0; ; attempt++) {
+      final (int, Object?, Duration?) result;
+      try {
+        result = await _post(key, request);
+      } on TimeoutException {
+        return (504, {'error': 'Claude took too long to answer. Try again.'});
+      } on IOException catch (e) {
+        stderr.writeln('Ask AI: could not reach the Claude API: $e');
+        return (
+          502,
+          {'error': 'The server couldn\'t reach Claude. Try again later.'},
+        );
+      }
+      final (status, json, retryAfter) = result;
+      final retryable = status == 429 || status == 529 || status >= 500;
+      if (retryable && attempt < waits.length) {
+        final wait = retryAfter != null && retryAfter < waits.last * 2
+            ? retryAfter
+            : waits[attempt];
+        await Future<void>.delayed(wait);
+        continue;
+      }
+      return _answer(status, json);
+    }
+  }
+
+  /// The Messages API request, or null if [body] isn't a valid question.
+  Map<String, Object?>? _buildRequest(Object? body) {
+    if (body is! Map) return null;
+    final image = body['image'];
+    final prompt = body['prompt'];
+    final instructions = body['instructions'];
+    final history = body['history'];
+    if (image is! String || image.isEmpty || image.length > _maxImageChars) {
+      return null;
+    }
+    if (prompt is! String ||
+        prompt.trim().isEmpty ||
+        prompt.length > _maxText) {
+      return null;
+    }
+    if (instructions is! String || instructions.length > _maxText) return null;
+    if (history is! List || history.length > _maxTurns) return null;
+
+    // The conversation must alternate, starting with the student.
+    final turns = <(String, String)>[];
+    for (final turn in [
+      ...history,
+      {'role': 'user', 'text': prompt},
+    ]) {
+      if (turn is! Map) return null;
+      final role = turn['role'];
+      final text = turn['text'];
+      final expected = turns.length.isEven ? 'user' : 'assistant';
+      if (role != expected || text is! String || text.length > _maxText) {
+        return null;
+      }
+      turns.add((role as String, text));
+    }
+
+    return {
+      'model': aiModel,
+      'max_tokens': 16000,
+      'thinking': {'type': 'adaptive'},
+      // Reading handwriting and checking math deserve a careful look.
+      'output_config': {'effort': 'high'},
+      // If a safety check declines the question on this model, the API
+      // retries it on a fallback model that Anthropic picks.
+      'fallbacks': 'default',
+      if (instructions.isNotEmpty) 'system': instructions,
+      'messages': [
+        for (final (i, (role, text)) in turns.indexed)
+          {
+            'role': role,
+            'content': [
+              if (i == 0)
+                {
+                  'type': 'image',
+                  'source': {
+                    'type': 'base64',
+                    'media_type': 'image/png',
+                    'data': image,
+                  },
+                },
+              {'type': 'text', 'text': text},
+            ],
+          },
+      ],
+    };
+  }
+
+  /// Sends one request: status, decoded JSON (null if none), retry-after.
+  Future<(int, Object?, Duration?)> _post(
+    String key,
+    Map<String, Object?> request,
+  ) async {
+    final req = await _client.postUrl(_messages);
+    req.headers
+      ..contentType = ContentType.json
+      ..set('x-api-key', key)
+      ..set('anthropic-version', '2026-10-21')
+      ..set('anthropic-beta', 'server-side-fallback-2026-07-01');
+    req.add(utf8.encode(jsonEncode(request)));
+    final res = await req.close().timeout(const Duration(minutes: 4));
+    final text = await res
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(minutes: 4));
+    final seconds = int.tryParse(res.headers.value('retry-after') ?? '');
+    Object? json;
+    try {
+      json = jsonDecode(text);
+    } on FormatException {
+      json = null;
+    }
+    return (
+      res.statusCode,
+      json,
+      seconds == null ? null : Duration(seconds: seconds),
+    );
+  }
+
+  /// Turns the Messages API response into the reply for the app.
+  (int, Map<String, Object?>) _answer(int status, Object? json) {
+    if (status == 200 && json is Map) {
+      final stop = json['stop_reason'];
+      if (stop == 'refusal') {
+        return (
+          422,
+          {
+            'error':
+                'Claude declined to answer this one. Try asking it '
+                'differently.',
+          },
+        );
+      }
+      final content = json['content'];
+      final text = [
+        if (content is List)
+          for (final block in content)
+            if (block is Map &&
+                block['type'] == 'text' &&
+                block['text'] is String)
+              block['text'] as String,
+      ].join().trim();
+      if (text.isEmpty) {
+        return (502, {'error': 'Claude didn\'t send an answer. Try again.'});
+      }
+      return (
+        200,
+        {
+          'text': stop == 'max_tokens'
+              ? '$text\n\n(The answer was cut off here.)'
+              : text,
+        },
+      );
+    }
+
+    // An error from the API. Log the details; tell the student plainly.
+    final error = json is Map ? json['error'] : null;
+    final type = error is Map ? error['type'] : null;
+    final message = error is Map ? error['message'] : null;
+    stderr.writeln('Ask AI: Claude API error $status $type: $message');
+    final String forStudent;
+    switch (status) {
+      case 401:
+        forStudent =
+            'The server\'s Anthropic API key was rejected. Check the key on '
+            'the server.';
+      case 402:
+        forStudent = 'The Anthropic account is out of credit.';
+      case 403:
+        forStudent =
+            'The server\'s Anthropic API key isn\'t allowed to do this.';
+      case 413:
+        forStudent = 'That selection is too large to send. Select less.';
+      case 429:
+        forStudent = 'Claude is busy (rate limit). Try again in a minute.';
+      case 400:
+        forStudent = 'Claude couldn\'t take this question: $message';
+      default:
+        forStudent = 'Claude is unavailable right now. Try again shortly.';
+    }
+    return (status == 429 || status >= 500 ? 503 : 502, {'error': forStudent});
+  }
+}

@@ -1,8 +1,8 @@
-// "Ask AI" about a selected area of a page: everything except the actual
-// connection to an AI. To connect one, implement [AiHelper] (for example a
-// Claude or local llama.cpp client) and pass it to the app in `main.dart`
-// in place of [PlaceholderAiHelper]. The panel (`ai_panel.dart`) and the
-// select tool don't need to change.
+// "Ask AI" about a selected area of a page. The app talks to an [AiHelper]:
+// `ai_server.dart` connects Claude through the Class Notes server, and
+// [PlaceholderAiHelper] stands in where there is no server. Another AI (for
+// example a local llama.cpp model) would be another [AiHelper], passed in
+// `main.dart`; the panel (`ai_panel.dart`) and select tool needn't change.
 
 import 'dart:typed_data';
 import 'dart:ui' as ui;

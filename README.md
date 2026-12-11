@@ -19,7 +19,8 @@ Screen) and works offline.
 - Notes are saved on the device (IndexedDB); backup export and import as a file
 - Optional sync through your own server (below): notes on every device, still works offline
 - Two looks, switched from the palette button: Classic, and a dark Terminal look
-- Select an area and ask an AI about it (the panel and selection work; no AI is connected yet)
+- Select an area and ask Claude about it (next step, check my work, hint, explain), through your
+  own server (see [Ask AI](#ask-ai-claude))
 
 ## Build and run
 
@@ -68,3 +69,25 @@ To update, build again, copy with `rsync -a --delete dist/class-notes/ server:~/
 (plain `scp` fails while the server is running, because it can't overwrite the running program),
 then restart `run.sh`; the data folder is kept. Back up
 `~/class-notes-data` like any other folder.
+
+## Ask AI (Claude)
+
+Select an area of a page with the select tool, tap the badge on its corner, and ask Claude about
+it. The app sends a picture of the selection (ink on white) to its own server, which passes it to
+the [Claude API](https://platform.claude.com) and sends the answer back. The API key stays on the
+server and never reaches the iPad. Answers come from Claude Opus 5.5. If its safety checks decline
+a question, the API retries it on a fallback model that Anthropic picks (the
+`server-side-fallback` beta). API use is billed to your Anthropic account.
+
+To turn it on, create an API key in the [Claude Console](https://platform.claude.com) and save it
+on the server, in a file only you can read:
+
+```bash
+mkdir -p ~/.config/class-notes
+( umask 077; cat > ~/.config/class-notes/anthropic-key )   # paste the key, Enter, then Ctrl+D
+```
+
+The server reads the file for every question, so no restart is needed (the `ANTHROPIC_API_KEY`
+environment variable works too and takes precedence; `--ai-key-file` picks another file). Without
+a key, the panel says Claude isn't set up. Served from anywhere other than the Class Notes server,
+the panel only shows what it would have sent.

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'ai.dart';
+import 'ai_server.dart';
 import 'app_theme.dart';
 import 'home_screen.dart';
 import 'storage.dart';
@@ -24,9 +25,9 @@ Future<void> main() async {
     store.setSetting('uiStyle', uiStyle.value.name);
     rememberUiStyle(uiStyle.value.name);
   });
-  // "Ask AI" about a selection. Replace the placeholder with a real AiHelper
-  // (see ai.dart) to connect an AI.
-  const AiHelper ai = PlaceholderAiHelper();
+  // "Ask AI" about a selection: Claude, through the server (which holds the
+  // API key). Without a Class Notes server it falls back to the placeholder.
+  final ai = ServerAiHelper(baseUri: Uri.base)..check();
   runApp(ClassNotesApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
 }
 

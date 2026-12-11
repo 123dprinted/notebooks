@@ -15,10 +15,22 @@
 //   GET /api/rec/<kind>/<id>      the record
 //   PUT /api/rec/<kind>/<id>      store {t, d, body} if t is not older than
 //                                 the stored copy; otherwise 409 {"t": stored}
+//   POST /api/ai                  ask Claude about a selection (see ai.dart in
+//                                 this folder); {"text": answer} or
+//                                 {"error": message for the student}
+//
+// Ask AI: the Claude API key stays on this server and never reaches the
+// browser. It is read from the ANTHROPIC_API_KEY environment variable, or
+// else from the file given by --ai-key-file (default
+// ~/.config/class-notes/anthropic-key). The file is read on every question,
+// so adding or changing the key needs no restart. Without a key, ping
+// reports "ai": false and the app says Claude isn't set up.
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'ai.dart';
 
 const _maxBody = 32 * 1024 * 1024;
 final _idPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
@@ -29,7 +41,7 @@ Future<void> main(List<String> args) async {
   if (options == null) {
     stderr.writeln(
       'Usage: class_notes_server --web <dir> --data <dir> '
-      '[--port 8780] [--host 127.0.0.1]',
+      '[--port 8780] [--host 127.0.0.1] [--ai-key-file <file>]',
     );
     exit(64);
   }
@@ -38,6 +50,15 @@ Future<void> main(List<String> args) async {
     data: Directory(options['data']!),
     host: options['host'] ?? '127.0.0.1',
     port: int.parse(options['port'] ?? '8780'),
+    ai: ClaudeProxy(
+      keyFile: File(
+        options['ai-key-file'] ??
+            '${Platform.environment['HOME'] ?? '.'}'
+                '/.config/class-notes/anthropic-key',
+      ),
+      // Only for tests: a stand-in for the Claude API.
+      api: Uri.parse(options['anthropic-url'] ?? 'https://api.anthropic.com/'),
+    ),
   );
   stdout.writeln(
     'Class Notes server listening on http://${server.address}:${server.port} '
@@ -62,11 +83,12 @@ Map<String, String>? _parseArgs(List<String> args) {
 }
 
 class NotesServer {
-  NotesServer._(this._http, this._web, this._data);
+  NotesServer._(this._http, this._web, this._data, this._ai);
 
   final HttpServer _http;
   final Directory _web;
   final Directory _data;
+  final ClaudeProxy? _ai;
 
   /// Every record's change time and deleted flag, kept in memory.
   final _manifest = <String, (int, bool)>{};
@@ -82,12 +104,13 @@ class NotesServer {
     required Directory data,
     String host = '127.0.0.1',
     int port = 8780,
+    ClaudeProxy? ai,
   }) async {
     for (final kind in _kinds) {
       await Directory('${data.path}/$kind').create(recursive: true);
     }
     final http = await HttpServer.bind(host, port);
-    final server = NotesServer._(http, web, data);
+    final server = NotesServer._(http, web, data, ai);
     await server._loadManifest();
     http.listen(server._handle);
     return server;
@@ -144,7 +167,12 @@ class NotesServer {
     res.headers.set('Cache-Control', 'no-store');
     final parts = route.split('/');
     if (route == 'ping' && request.method == 'GET') {
-      _send(res, 200, {'app': 'class_notes'});
+      _send(res, 200, {
+        'app': 'class_notes',
+        'ai': await _ai?.isConfigured() ?? false,
+      });
+    } else if (route == 'ai' && request.method == 'POST') {
+      await _askAi(request);
     } else if (route == 'manifest' && request.method == 'GET') {
       _send(res, 200, {
         for (final MapEntry(:key, value: (t, d)) in _manifest.entries)
@@ -174,23 +202,44 @@ class NotesServer {
     }
   }
 
-  Future<void> _put(HttpRequest request, String key, File file) async {
+  /// Reads a JSON request body; sends an error and returns null if it is
+  /// too large or not JSON.
+  Future<(Object?,)?> _readJson(HttpRequest request) async {
     final res = request.response;
     final bytes = <int>[];
     await for (final chunk in request) {
       bytes.addAll(chunk);
       if (bytes.length > _maxBody) {
         _send(res, 413, {'error': 'too large'});
-        return;
+        return null;
       }
     }
-    final Object? rec;
     try {
-      rec = jsonDecode(utf8.decode(bytes));
+      return (jsonDecode(utf8.decode(bytes)),);
     } on FormatException {
       _send(res, 400, {'error': 'invalid JSON'});
+      return null;
+    }
+  }
+
+  Future<void> _askAi(HttpRequest request) async {
+    final res = request.response;
+    final body = await _readJson(request);
+    if (body == null) return;
+    final ai = _ai;
+    if (ai == null) {
+      _send(res, 503, {'error': aiNotSetUp});
       return;
     }
+    final (status, reply) = await ai.ask(body.$1);
+    _send(res, status, reply);
+  }
+
+  Future<void> _put(HttpRequest request, String key, File file) async {
+    final res = request.response;
+    final body = await _readJson(request);
+    if (body == null) return;
+    final rec = body.$1;
     if (rec is! Map || rec['t'] is! num || rec['d'] is! bool) {
       _send(res, 400, {'error': 'expected {t, d, body}'});
       return;

@@ -115,7 +115,7 @@ class _AiPanelState extends State<_AiPanel> {
                   const SizedBox(width: 10),
                   if (!widget.ai.isConnected)
                     Chip(
-                      label: const Text('Not connected yet'),
+                      label: const Text('Not set up'),
                       visualDensity: VisualDensity.compact,
                       side: BorderSide(color: scheme.outline),
                     ),
