@@ -1,21 +1,115 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'models.dart';
 
+/// One record's sync state: when it last changed, whether that change was
+/// a deletion, and whether the change still has to be sent to the server.
+typedef SyncMeta = ({int t, bool deleted, bool dirty});
+
 /// Saves notebooks in the browser's IndexedDB through Hive.
 /// Notebook details and each page's strokes are stored as JSON strings.
+///
+/// For syncing (see `sync.dart`), every record also has a [SyncMeta] in the
+/// `sync` box, keyed `n/<id>` for a notebook and `p/<id>` for a page. Local
+/// saves and deletes mark the record dirty; the sync sends it and clears the
+/// mark. Deleted records keep their entry so the deletion reaches the server.
 class NoteStore extends ChangeNotifier {
+  /// [boxPrefix] lets tests run two independent stores side by side.
+  NoteStore({this.boxPrefix = ''});
+
+  final String boxPrefix;
   late Box<String> _notebooks;
   late Box<String> _pages;
   late Box<dynamic> _settings;
+  late Box<List<dynamic>> _sync;
+
+  final _remoteChanges = StreamController<String>.broadcast();
+
+  /// Called after every local change, so the sync can send it soon.
+  VoidCallback? onLocalChange;
+
+  /// Keys (`n/<id>`, `p/<id>`) of records just replaced by the sync with a
+  /// newer copy from another device, so an open notebook can reload them.
+  Stream<String> get remoteChanges => _remoteChanges.stream;
 
   Future<void> init() async {
-    _notebooks = await Hive.openBox<String>('notebooks');
-    _pages = await Hive.openBox<String>('pages');
-    _settings = await Hive.openBox<dynamic>('settings');
+    _notebooks = await Hive.openBox<String>('${boxPrefix}notebooks');
+    _pages = await Hive.openBox<String>('${boxPrefix}pages');
+    _settings = await Hive.openBox<dynamic>('${boxPrefix}settings');
+    _sync = await Hive.openBox<List<dynamic>>('${boxPrefix}sync');
+    // Records saved before syncing existed: send them, unless the server
+    // already has a copy (time 1 loses to any real change).
+    for (final id in _notebooks.keys) {
+      if (!_sync.containsKey('n/$id')) {
+        await _sync.put('n/$id', [1, false, true]);
+      }
+    }
+    for (final id in _pages.keys) {
+      if (!_sync.containsKey('p/$id')) {
+        await _sync.put('p/$id', [1, false, true]);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _remoteChanges.close();
+    super.dispose();
+  }
+
+  // ---- Sync bookkeeping ----
+
+  Future<void> _mark(String key, {bool deleted = false}) async {
+    // Strictly increasing, so a quick second change always counts as newer.
+    final previous = _sync.get(key)?.first as int? ?? 0;
+    final t = math.max(DateTime.now().millisecondsSinceEpoch, previous + 1);
+    await _sync.put(key, [t, deleted, true]);
+    onLocalChange?.call();
+  }
+
+  /// Every record's sync state.
+  Map<String, SyncMeta> syncMeta() => {
+    for (final key in _sync.keys.cast<String>())
+      if (_sync.get(key) case [final int t, final bool d, final bool dirty])
+        key: (t: t, deleted: d, dirty: dirty),
+  };
+
+  /// The JSON to send for [key], or null if it isn't stored here.
+  Map<String, dynamic>? exportRecord(String key) {
+    final id = key.substring(2);
+    final json = key.startsWith('n/') ? _notebooks.get(id) : _pages.get(id);
+    return json == null ? null : jsonDecode(json) as Map<String, dynamic>;
+  }
+
+  /// The server now has the change made at [t]. A newer local change made
+  /// while it was being sent stays marked.
+  Future<void> markSynced(String key, int t) async {
+    final meta = _sync.get(key);
+    if (meta != null && meta[0] == t) await _sync.put(key, [t, meta[1], false]);
+  }
+
+  /// Stores a newer copy of a record from the server (or its deletion).
+  Future<void> applyRemote(
+    String key,
+    int t, {
+    required bool deleted,
+    Map<String, dynamic>? body,
+  }) async {
+    final id = key.substring(2);
+    final box = key.startsWith('n/') ? _notebooks : _pages;
+    if (deleted || body == null) {
+      await box.delete(id);
+    } else {
+      await box.put(id, jsonEncode(body));
+    }
+    await _sync.put(key, [t, deleted, false]);
+    _remoteChanges.add(key);
+    notifyListeners();
   }
 
   List<Notebook> get notebooks {
@@ -47,14 +141,25 @@ class NoteStore extends ChangeNotifier {
     return notebook;
   }
 
+  /// The stored copy of a notebook, or null if it is gone.
+  Notebook? loadNotebook(String id) {
+    final json = _notebooks.get(id);
+    if (json == null) return null;
+    return Notebook.fromJson(jsonDecode(json) as Map<String, dynamic>);
+  }
+
   Future<void> saveNotebook(Notebook notebook) async {
     await _notebooks.put(notebook.id, jsonEncode(notebook.toJson()));
+    await _mark('n/${notebook.id}');
     notifyListeners();
   }
 
   Future<void> deleteNotebook(Notebook notebook) async {
-    await _pages.deleteAll(notebook.pageIds);
+    for (final id in notebook.pageIds) {
+      await deletePage(id);
+    }
     await _notebooks.delete(notebook.id);
+    await _mark('n/${notebook.id}', deleted: true);
     notifyListeners();
   }
 
@@ -64,10 +169,15 @@ class NoteStore extends ChangeNotifier {
     return NotebookPage.fromJson(jsonDecode(json) as Map<String, dynamic>);
   }
 
-  Future<void> savePage(NotebookPage page) =>
-      _pages.put(page.id, jsonEncode(page.toJson()));
+  Future<void> savePage(NotebookPage page) async {
+    await _pages.put(page.id, jsonEncode(page.toJson()));
+    await _mark('p/${page.id}');
+  }
 
-  Future<void> deletePage(String id) => _pages.delete(id);
+  Future<void> deletePage(String id) async {
+    await _pages.delete(id);
+    await _mark('p/$id', deleted: true);
+  }
 
   T setting<T>(String key, T fallback) {
     final value = _settings.get(key);
@@ -128,12 +238,15 @@ class NoteStore extends ChangeNotifier {
         final old = Notebook.fromJson(
           jsonDecode(existing) as Map<String, dynamic>,
         );
-        await _pages.deleteAll(old.pageIds);
+        for (final id in old.pageIds) {
+          if (!notebook.pageIds.contains(id)) await deletePage(id);
+        }
       }
       for (final page in pages) {
         await savePage(page);
       }
       await _notebooks.put(notebook.id, jsonEncode(notebook.toJson()));
+      await _mark('n/${notebook.id}');
     }
     notifyListeners();
   }

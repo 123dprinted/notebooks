@@ -1,0 +1,4 @@
+# The server has no dependencies, so it can't use flutter_lints from the app.
+analyzer:
+  language:
+    strict-casts: true

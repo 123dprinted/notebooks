@@ -1,0 +1,10 @@
+name: class_notes_server
+description: Serves the Class Notes web app and stores its notebooks, for syncing between devices.
+publish_to: 'none'
+version: 1.0.0
+
+environment:
+  sdk: ^3.14.3
+
+# No dependencies: only dart:io, so it compiles to one self-contained
+# executable (`dart compile exe`) that runs without Dart installed.

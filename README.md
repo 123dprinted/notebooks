@@ -17,6 +17,7 @@ Screen) and works offline.
 - Pinch to zoom (50%–300%) and pan freely
 - Palm rejection: while the Pencil is down, a resting hand can't scroll or zoom
 - Notes are saved on the device (IndexedDB); backup export and import as a file
+- Optional sync through your own server (below): notes on every device, still works offline
 
 ## Build and run
 
@@ -32,4 +33,34 @@ python3 -m http.server 8765 --directory build/web
 (`web/sw.js`) can cache everything for offline use.
 
 Notes are stored per web address (origin), so moving the app to a different address means
-moving notes with a backup file.
+moving notes with a backup file (or letting sync move them, below).
+
+## Self-hosting with sync
+
+`server/` is a small Dart program with no dependencies. It serves the app and stores every
+notebook and page as a JSON file, so all devices that open the app from it share the same notes.
+Each device keeps working offline and sends its changes when the server is reachable again; when
+two devices change the same page, the later change wins. Served from anywhere else (for example
+the `http.server` command above), the app simply keeps notes on the device.
+
+The server has no login, so don't expose it to the internet. It listens on `127.0.0.1` only; the
+intended setup is [Tailscale](https://tailscale.com), which gives it HTTPS (needed for offline use
+and the share sheet) and limits access to your own devices.
+
+1. Build the bundle on your development machine: `tool/bundle.sh` (or `tool/bundle.sh arm64`
+   for an ARM server such as a Raspberry Pi). It creates `dist/class-notes` with a standalone
+   `class_notes_server` executable (no Dart needed on the server), the built app and `run.sh`.
+2. Copy it to the server: `scp -r dist/class-notes server:~/`
+3. On the server, keep `~/class-notes/run.sh` running: in a `screen` session, or as a systemd
+   user service (`ExecStart=%h/class-notes/run.sh`, `Restart=on-failure`, plus
+   `loginctl enable-linger` so it runs without being logged in). Notes are stored in
+   `~/class-notes-data`.
+4. Share it on your tailnet with HTTPS: `sudo tailscale serve --bg 8780`. It prints the address,
+   like `https://server.your-tailnet.ts.net`. (The first time, Tailscale may ask you to enable
+   HTTPS certificates for the tailnet in its admin console.)
+5. On the iPad, open that address in Safari and add it to the home screen. Notes in an earlier
+   copy of the app (at another address) don't move by themselves: export a backup there and
+   import it here, and sync uploads it.
+
+To update, run steps 1 and 2 again and restart `run.sh`; the data folder is kept. Back up
+`~/class-notes-data` like any other folder.

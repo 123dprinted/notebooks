@@ -55,7 +55,20 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `web/sw.js`: custom offline service worker (network first with a 3 s timeout, else cache).
 - `web/flutter_bootstrap.js`: custom bootstrap that deliberately does **not** register Flutter's
   deprecated `flutter_service_worker.js`. That worker unregisters itself and would remove `sw.js`.
+- `lib/sync.dart`: `SyncService`, offline-first sync with the server that serves the app
+  (`Uri.base`). Each notebook (`n/<id>`) and page (`p/<id>`) is a record with a change time;
+  `NoteStore` keeps `[t, deleted, dirty]` per record in the `sync` box, marks it on every local
+  save/delete, and keeps deleted records as tombstones. A sync sends dirty records (pages before
+  notebooks), then takes newer ones (later change wins). Runs at start, 1.5 s after a change,
+  every 30 s and on resume. `remoteChanges` lets an open notebook reload pages/notebook (skipped
+  while it has unsaved edits; clears undo). No server (ping isn't `{"app":"class_notes"}`) →
+  `SyncState.unavailable` and the cloud icon is hidden.
+- `server/`: separate Dart package, no dependencies (`dart:io` only). Serves `--web` and the API
+  under `/api/` (ping, manifest, GET/PUT `rec/<kind>/<id>`, 409 if the stored copy is newer),
+  storing `<data>/<kind>/<id>.json`. Binds 127.0.0.1 by default; meant for `tailscale serve`.
+  `tool/bundle.sh` builds `dist/class-notes` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
+- `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
 
 ## Gotchas
 
@@ -88,9 +101,11 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
 
 1. Test on the iPad. Plain http over the LAN works for drawing, but the share sheet and offline
    use need HTTPS.
-2. Permanent HTTPS hosting. The code is on GitHub (public): https://github.com/123dprinted/class-notes
-   (branch `main`; this repo's commit email is the GitHub noreply address, set in local git
-   config). GitHub Pages is the likely host; ask before enabling it or publishing.
+2. Self-hosted on the user's own server over Tailscale (deployed and working 2026-12-11; host
+   details are in Claude's local project memory, not in this public repo). Built with
+   `tool/bundle.sh arm64`, run by a systemd user service with linger, shared with HTTPS by
+   `tailscale serve --bg 8780`. Update: rebuild, `scp -r dist/class-notes <server>:~/`, then
+   `systemctl --user restart class-notes`. Ask before running anything on the server.
 3. Added 2026-12-11 and tested in desktop Chrome (with synthetic touch events for swipe and
    pinch): zoom, horizontal page swiping, the one-row toolbar. Not yet tested on the iPad.
    Testing tip: synthetic `PointerEvent`s on `flutter-view` need clientX/Y multiplied by

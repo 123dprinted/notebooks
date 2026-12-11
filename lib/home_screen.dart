@@ -4,6 +4,7 @@ import 'models.dart';
 import 'notebook_screen.dart';
 import 'painting.dart';
 import 'storage.dart';
+import 'sync.dart';
 import 'web_files.dart';
 
 const coverColors = <int>[
@@ -20,9 +21,10 @@ const coverColors = <int>[
 ];
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.store});
+  const HomeScreen({super.key, required this.store, this.sync});
 
   final NoteStore store;
+  final SyncService? sync;
 
   Future<void> _create(BuildContext context) async {
     final result = await showDialog<_NotebookDetails>(
@@ -73,7 +75,8 @@ class HomeScreen extends StatelessWidget {
         content: Text(
           'All ${notebook.pageIds.length} '
           '${notebook.pageIds.length == 1 ? 'page' : 'pages'} will be '
-          'deleted from this iPad. This can\'t be undone.',
+          'deleted${sync?.state.value == SyncState.unavailable ? ' from this iPad' : ', on all your devices'}. '
+          'This can\'t be undone.',
         ),
         actions: [
           TextButton(
@@ -106,6 +109,7 @@ class HomeScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Notebooks'),
         actions: [
+          if (sync case final sync?) _SyncIndicator(sync: sync),
           TextButton.icon(
             onPressed: () => _showBackup(context),
             icon: const Icon(Icons.backup),
@@ -165,6 +169,38 @@ class HomeScreen extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// A cloud icon showing whether notes are on the server. Tap to sync now.
+class _SyncIndicator extends StatelessWidget {
+  const _SyncIndicator({required this.sync});
+
+  final SyncService sync;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<SyncState>(
+      valueListenable: sync.state,
+      builder: (context, state, _) {
+        final (icon, message) = switch (state) {
+          SyncState.unavailable => (null, ''),
+          SyncState.syncing => (Icons.cloud_sync, 'Syncing…'),
+          SyncState.synced => (Icons.cloud_done, 'All notes are on the server'),
+          SyncState.offline => (
+            Icons.cloud_off,
+            'Can\'t reach the server. Changes are saved here and will sync '
+                'when it\'s back.',
+          ),
+        };
+        if (icon == null) return const SizedBox.shrink();
+        return IconButton(
+          tooltip: message,
+          onPressed: sync.sync,
+          icon: Icon(icon),
+        );
+      },
     );
   }
 }

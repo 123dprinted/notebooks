@@ -1,0 +1,285 @@
+// Class Notes server: serves the web app and stores notebooks so devices can
+// sync. Meant to run behind `tailscale serve`, which adds HTTPS and limits
+// access to your own devices; by default it only listens on 127.0.0.1.
+//
+//   class_notes_server --web build/web --data ~/class-notes-data [--port 8780]
+//
+// Storage: one JSON file per record, <data>/<kind>/<id>.json, where kind is
+// `n` (notebook) or `p` (page). Each file holds {"t": changed-at ms,
+// "d": deleted?, "body": the notebook or page JSON}. Deleted records stay as
+// small markers ("tombstones") so other devices learn about the deletion.
+//
+// API (JSON):
+//   GET /api/ping                 {"app": "class_notes"}
+//   GET /api/manifest             {"n/<id>": [t, deleted], "p/<id>": ...}
+//   GET /api/rec/<kind>/<id>      the record
+//   PUT /api/rec/<kind>/<id>      store {t, d, body} if t is not older than
+//                                 the stored copy; otherwise 409 {"t": stored}
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+const _maxBody = 32 * 1024 * 1024;
+final _idPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+const _kinds = {'n', 'p'};
+
+Future<void> main(List<String> args) async {
+  final options = _parseArgs(args);
+  if (options == null) {
+    stderr.writeln(
+      'Usage: class_notes_server --web <dir> --data <dir> '
+      '[--port 8780] [--host 127.0.0.1]',
+    );
+    exit(64);
+  }
+  final server = await NotesServer.start(
+    web: Directory(options['web']!),
+    data: Directory(options['data']!),
+    host: options['host'] ?? '127.0.0.1',
+    port: int.parse(options['port'] ?? '8780'),
+  );
+  stdout.writeln(
+    'Class Notes server listening on http://${server.address}:${server.port} '
+    '(web: ${options['web']}, data: ${options['data']})',
+  );
+  // Exit cleanly on Ctrl+C.
+  ProcessSignal.sigint.watch().listen((_) async {
+    await server.close();
+    exit(0);
+  });
+}
+
+Map<String, String>? _parseArgs(List<String> args) {
+  final result = <String, String>{};
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (!arg.startsWith('--') || i + 1 >= args.length) return null;
+    result[arg.substring(2)] = args[++i];
+  }
+  if (!result.containsKey('web') || !result.containsKey('data')) return null;
+  return result;
+}
+
+class NotesServer {
+  NotesServer._(this._http, this._web, this._data);
+
+  final HttpServer _http;
+  final Directory _web;
+  final Directory _data;
+
+  /// Every record's change time and deleted flag, kept in memory.
+  final _manifest = <String, (int, bool)>{};
+
+  /// Writes run one at a time, so two saves of one record can't interleave.
+  Future<void> _writeQueue = Future.value();
+
+  String get address => _http.address.address;
+  int get port => _http.port;
+
+  static Future<NotesServer> start({
+    required Directory web,
+    required Directory data,
+    String host = '127.0.0.1',
+    int port = 8780,
+  }) async {
+    for (final kind in _kinds) {
+      await Directory('${data.path}/$kind').create(recursive: true);
+    }
+    final http = await HttpServer.bind(host, port);
+    final server = NotesServer._(http, web, data);
+    await server._loadManifest();
+    http.listen(server._handle);
+    return server;
+  }
+
+  Future<void> close() => _http.close(force: true);
+
+  Future<void> _loadManifest() async {
+    for (final kind in _kinds) {
+      await for (final file in Directory('${_data.path}/$kind').list()) {
+        if (file is! File || !file.path.endsWith('.json')) continue;
+        try {
+          final rec = jsonDecode(await file.readAsString()) as Map;
+          final id = file.uri.pathSegments.last.replaceAll('.json', '');
+          _manifest['$kind/$id'] = (
+            (rec['t'] as num).toInt(),
+            rec['d'] == true,
+          );
+        } catch (e) {
+          stderr.writeln('Skipping unreadable record ${file.path}: $e');
+        }
+      }
+    }
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final res = request.response;
+    try {
+      final path = request.uri.path;
+      if (path.startsWith('/api/')) {
+        await _api(request, path.substring(5));
+      } else if (request.method == 'GET' || request.method == 'HEAD') {
+        await _static(request, path);
+      } else {
+        _send(res, 405, {'error': 'method not allowed'});
+      }
+    } catch (e, st) {
+      stderr.writeln(
+        'Error handling ${request.method} ${request.uri}: $e\n$st',
+      );
+      try {
+        _send(res, 500, {'error': 'server error'});
+      } catch (_) {}
+    } finally {
+      await res.close();
+    }
+  }
+
+  // ---- API ----
+
+  Future<void> _api(HttpRequest request, String route) async {
+    final res = request.response;
+    // Never let a browser or the app's service worker cache API answers.
+    res.headers.set('Cache-Control', 'no-store');
+    final parts = route.split('/');
+    if (route == 'ping' && request.method == 'GET') {
+      _send(res, 200, {'app': 'class_notes'});
+    } else if (route == 'manifest' && request.method == 'GET') {
+      _send(res, 200, {
+        for (final MapEntry(:key, value: (t, d)) in _manifest.entries)
+          key: [t, d],
+      });
+    } else if (parts.length == 3 &&
+        parts[0] == 'rec' &&
+        _kinds.contains(parts[1]) &&
+        _idPattern.hasMatch(parts[2])) {
+      final key = '${parts[1]}/${parts[2]}';
+      final file = File('${_data.path}/$key.json');
+      switch (request.method) {
+        case 'GET':
+          if (!await file.exists()) {
+            _send(res, 404, {'error': 'not found'});
+          } else {
+            res.headers.contentType = ContentType.json;
+            res.add(await file.readAsBytes());
+          }
+        case 'PUT':
+          await _put(request, key, file);
+        default:
+          _send(res, 405, {'error': 'method not allowed'});
+      }
+    } else {
+      _send(res, 404, {'error': 'not found'});
+    }
+  }
+
+  Future<void> _put(HttpRequest request, String key, File file) async {
+    final res = request.response;
+    final bytes = <int>[];
+    await for (final chunk in request) {
+      bytes.addAll(chunk);
+      if (bytes.length > _maxBody) {
+        _send(res, 413, {'error': 'too large'});
+        return;
+      }
+    }
+    final Object? rec;
+    try {
+      rec = jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      _send(res, 400, {'error': 'invalid JSON'});
+      return;
+    }
+    if (rec is! Map || rec['t'] is! num || rec['d'] is! bool) {
+      _send(res, 400, {'error': 'expected {t, d, body}'});
+      return;
+    }
+    final Map record = rec;
+    final t = (record['t'] as num).toInt();
+    final deleted = record['d'] as bool;
+    final completer = Completer<void>();
+    _writeQueue = _writeQueue.then((_) async {
+      try {
+        final stored = _manifest[key];
+        if (stored != null && stored.$1 > t) {
+          // The server has a newer change; the device should take it.
+          _send(res, 409, {'t': stored.$1});
+          return;
+        }
+        final text = jsonEncode({
+          't': t,
+          'd': deleted,
+          'body': deleted ? null : record['body'],
+        });
+        // Write a temporary file, then rename: a crash mid-write never
+        // leaves a half-written record.
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(text, flush: true);
+        await tmp.rename(file.path);
+        _manifest[key] = (t, deleted);
+        _send(res, 200, {'ok': true});
+      } finally {
+        completer.complete();
+      }
+    });
+    await completer.future;
+  }
+
+  void _send(HttpResponse res, int status, Object body) {
+    res.statusCode = status;
+    res.headers.contentType = ContentType.json;
+    res.write(jsonEncode(body));
+  }
+
+  // ---- Static files (the web app) ----
+
+  static const _types = {
+    'html': 'text/html; charset=utf-8',
+    'js': 'text/javascript; charset=utf-8',
+    'mjs': 'text/javascript; charset=utf-8',
+    'json': 'application/json',
+    'wasm': 'application/wasm',
+    'png': 'image/png',
+    'ico': 'image/x-icon',
+    'svg': 'image/svg+xml',
+    'otf': 'font/otf',
+    'ttf': 'font/ttf',
+    'woff2': 'font/woff2',
+    'bin': 'application/octet-stream',
+    'symbols': 'application/octet-stream',
+    'frag': 'application/octet-stream',
+  };
+
+  Future<void> _static(HttpRequest request, String path) async {
+    final res = request.response;
+    var rel = Uri.decodeComponent(path);
+    if (rel.endsWith('/')) rel = '${rel}index.html';
+    final segments = rel.split('/').where((s) => s.isNotEmpty).toList();
+    // Refuse anything that tries to climb out of the web folder.
+    if (segments.any((s) => s == '..' || s.startsWith('.'))) {
+      _send(res, 404, {'error': 'not found'});
+      return;
+    }
+    final file = File([_web.path, ...segments].join('/'));
+    if (!await file.exists()) {
+      _send(res, 404, {'error': 'not found'});
+      return;
+    }
+    final modified = (await file.lastModified()).toUtc();
+    final ext = segments.isEmpty ? 'html' : segments.last.split('.').last;
+    res.headers
+      ..set('Content-Type', _types[ext] ?? 'application/octet-stream')
+      // Always check for a newer version (cheap: unchanged files get 304).
+      ..set('Cache-Control', 'no-cache')
+      ..set('Last-Modified', HttpDate.format(modified));
+    final since = request.headers.ifModifiedSince;
+    if (since != null &&
+        !modified.isAfter(since.add(const Duration(seconds: 1)))) {
+      res.statusCode = 304;
+      return;
+    }
+    if (request.method == 'HEAD') return;
+    await res.addStream(file.openRead());
+  }
+}

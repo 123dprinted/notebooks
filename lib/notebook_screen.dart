@@ -60,6 +60,10 @@ class _NotebookScreenState extends State<NotebookScreen>
     with WidgetsBindingObserver {
   late final List<PageModel> _pages;
   final _history = History();
+  StreamSubscription<String>? _remoteSub;
+
+  /// Set when another device deleted this notebook: nothing more is saved.
+  bool _deletedElsewhere = false;
   final _penDown = ValueNotifier<bool>(false);
   final _pinching = ValueNotifier<bool>(false);
   final _preview = ValueNotifier<Matrix4>(Matrix4.identity());
@@ -102,11 +106,13 @@ class _NotebookScreenState extends State<NotebookScreen>
     _fingerDraws = _store.setting<bool>('fingerDraws', false);
     _zoom = _store.setting<double>('zoom', 1.0).clamp(minZoom, maxZoom);
     WidgetsBinding.instance.addObserver(this);
+    _remoteSub = _store.remoteChanges.listen(_onRemoteChange);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _remoteSub?.cancel();
     _save();
     _penDown.dispose();
     _pinching.dispose();
@@ -135,6 +141,7 @@ class _NotebookScreenState extends State<NotebookScreen>
   }
 
   void _save() {
+    if (_deletedElsewhere) return;
     _saveTimer?.cancel();
     for (final model in _pages) {
       if (_dirtyPages.contains(model.page.id)) _store.savePage(model.page);
@@ -144,6 +151,60 @@ class _NotebookScreenState extends State<NotebookScreen>
       _notebookDirty = false;
       _notebook.updatedAt = DateTime.now().millisecondsSinceEpoch;
       _store.saveNotebook(_notebook);
+    }
+  }
+
+  // ---- Changes from other devices ----
+
+  /// The sync stored a newer copy of a page or notebook from another device.
+  /// Show it, unless this device has unsaved changes of its own there (those
+  /// are newer, so they will win when they are sent).
+  void _onRemoteChange(String key) {
+    if (!mounted) return;
+    final id = key.substring(2);
+    if (key.startsWith('p/')) {
+      final model = _modelFor(id);
+      if (model == null || _dirtyPages.contains(id) || _penDown.value) return;
+      final fresh = _store.loadPage(id);
+      model.page.strokes
+        ..clear()
+        ..addAll(fresh.strokes);
+      model.changed();
+      setState(_history.clear);
+    } else if (id == _notebook.id && !_notebookDirty) {
+      final fresh = _store.loadNotebook(id);
+      if (fresh == null) {
+        _deletedElsewhere = true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This notebook was deleted on another device.'),
+          ),
+        );
+        Navigator.of(context).maybePop();
+        return;
+      }
+      final old = {for (final m in _pages) m.page.id: m};
+      setState(() {
+        _notebook
+          ..name = fresh.name
+          ..color = fresh.color
+          ..paper = fresh.paper
+          ..updatedAt = fresh.updatedAt
+          ..pageIds.clear()
+          ..pageIds.addAll(fresh.pageIds);
+        _pages
+          ..clear()
+          ..addAll([
+            for (final pid in fresh.pageIds)
+              old.remove(pid) ?? PageModel(_store.loadPage(pid)),
+          ]);
+        _history.clear();
+      });
+      // Pages removed elsewhere: their widgets go away in the next frame.
+      for (final gone in old.values) {
+        _dirtyPages.remove(gone.page.id);
+        WidgetsBinding.instance.addPostFrameCallback((_) => gone.dispose());
+      }
     }
   }
 

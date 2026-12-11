@@ -40,6 +40,13 @@ class History {
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
 
+  /// Forgets everything, e.g. after a page was replaced by a synced copy,
+  /// which the recorded stroke positions no longer match.
+  void clear() {
+    _undo.clear();
+    _redo.clear();
+  }
+
   void push(EditAction action) {
     _undo.add(action);
     if (_undo.length > _limit) _undo.removeAt(0);

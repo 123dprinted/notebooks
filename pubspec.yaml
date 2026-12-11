@@ -37,6 +37,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   hive_ce: ^2.25.0
   web: ^1.1.2
+  http: ^1.7.0
 
 dev_dependencies:
   flutter_test:

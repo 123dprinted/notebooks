@@ -10,6 +10,8 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || !request.url.startsWith('http')) return;
+  // Sync requests always go to the server, never to the saved copy.
+  if (new URL(request.url).pathname.startsWith('/api/')) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
