@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ai.dart';
 import 'app_theme.dart';
 import 'home_screen.dart';
 import 'storage.dart';
@@ -23,7 +24,10 @@ Future<void> main() async {
     store.setSetting('uiStyle', uiStyle.value.name);
     rememberUiStyle(uiStyle.value.name);
   });
-  runApp(ClassNotesApp(store: store, sync: sync, uiStyle: uiStyle));
+  // "Ask AI" about a selection. Replace the placeholder with a real AiHelper
+  // (see ai.dart) to connect an AI.
+  const AiHelper ai = PlaceholderAiHelper();
+  runApp(ClassNotesApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
 }
 
 class ClassNotesApp extends StatelessWidget {
@@ -32,11 +36,13 @@ class ClassNotesApp extends StatelessWidget {
     required this.store,
     required this.uiStyle,
     this.sync,
+    this.ai = const PlaceholderAiHelper(),
   });
 
   final NoteStore store;
   final SyncService? sync;
   final ValueNotifier<UiStyle> uiStyle;
+  final AiHelper ai;
 
   @override
   Widget build(BuildContext context) {
@@ -46,7 +52,7 @@ class ClassNotesApp extends StatelessWidget {
         title: 'Class Notes',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(style),
-        home: HomeScreen(store: store, sync: sync, uiStyle: uiStyle),
+        home: HomeScreen(store: store, sync: sync, uiStyle: uiStyle, ai: ai),
       ),
     );
   }

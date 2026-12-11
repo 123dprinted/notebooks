@@ -85,6 +85,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   storing `<data>/<kind>/<id>.json`. Binds 127.0.0.1 by default; meant for `tailscale serve`.
   `tool/bundle.sh` builds `dist/class-notes` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
+- `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
 
 ## Gotchas
@@ -129,7 +130,14 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    Testing tip: synthetic `PointerEvent`s on `flutter-view` need clientX/Y multiplied by
    `devicePixelRatio`. Use http://127.0.0.1:8765 to test with storage separate from localhost.
 4. Possible features: highlighter, lasso select, PDF export.
-5. Parked idea: select an area and ask an AI for help (e.g. next step of an integral). Options
-   discussed: Claude API direct from the browser (user's key stored on the device, header
-   `anthropic-dangerous-direct-browser-access`), or the user's own llama.cpp server with a vision
+5. Ask AI about a selected area (e.g. next step of an integral). Everything except the AI
+   connection was built 2026-12-11: the select tool (`Tool.select`, dashed box, floating
+   `_SelectionBar`), `renderSelection` (ink on white, no paper lines, ≤1568 px long edge, up to
+   4× upscale), the panel `lib/ai_panel.dart` (quick prompts, follow-ups, copy), and in
+   `lib/ai.dart` the `AiHelper` interface, `AiRequest` (image + history + prompt +
+   `aiInstructions` system prompt, which asks for plain-Unicode math since replies are plain
+   text) and `PlaceholderAiHelper` (describes what would be sent). To connect an AI: implement
+   `AiHelper` and pass it in `main.dart`. Still to decide: Claude API direct from the browser (key
+   on the device, header `anthropic-dangerous-direct-browser-access`), through the user's server
+   (key stays on the server; e.g. an `/api/ai` route in `server/`), or a local llama.cpp vision
    model (best guess: Qwen3.8-27B Q5_K_S with its mmproj file). Test on real handwriting first.

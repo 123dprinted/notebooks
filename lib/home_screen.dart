@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ai.dart';
 import 'app_theme.dart';
 import 'models.dart';
 import 'notebook_screen.dart';
@@ -22,11 +23,18 @@ const coverColors = <int>[
 ];
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.store, this.sync, this.uiStyle});
+  const HomeScreen({
+    super.key,
+    required this.store,
+    this.sync,
+    this.uiStyle,
+    this.ai = const PlaceholderAiHelper(),
+  });
 
   final NoteStore store;
   final SyncService? sync;
   final ValueNotifier<UiStyle>? uiStyle;
+  final AiHelper ai;
 
   Future<void> _create(BuildContext context) async {
     final result = await showDialog<_NotebookDetails>(
@@ -45,7 +53,8 @@ class HomeScreen extends StatelessWidget {
   void _open(BuildContext context, Notebook notebook) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => NotebookScreen(store: store, notebook: notebook),
+        builder: (_) =>
+            NotebookScreen(store: store, notebook: notebook, ai: ai),
       ),
     );
   }

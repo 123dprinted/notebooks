@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -8,7 +9,13 @@ import 'editing.dart';
 import 'models.dart';
 import 'painting.dart';
 
-enum Tool { pen, eraser }
+enum Tool {
+  pen,
+  eraser,
+
+  /// Drag a box around part of a page (to ask AI about it).
+  select,
+}
 
 /// The current tool choice, passed down to every page.
 class ToolSettings {
@@ -89,6 +96,8 @@ class PageCanvas extends StatefulWidget {
     required this.penDown,
     required this.pinching,
     required this.onAction,
+    this.selection,
+    this.onSelect,
   });
 
   final PageModel model;
@@ -100,6 +109,13 @@ class PageCanvas extends StatefulWidget {
   /// drawing stops then, so a pinch doesn't leave a stray line.
   final ValueListenable<bool> pinching;
   final void Function(PageModel model, EditAction action) onAction;
+
+  /// The selected area on this page (page coordinates), if any.
+  final Rect? selection;
+
+  /// Called when a select drag ends, with the area, or with null for a tap
+  /// (which clears the selection).
+  final ValueChanged<Rect?>? onSelect;
 
   @override
   State<PageCanvas> createState() => _PageCanvasState();
@@ -117,15 +133,24 @@ class _PageCanvasState extends State<PageCanvas> {
   List<Stroke>? _eraseBefore;
   bool _erasedAny = false;
 
+  /// Where the current select drag began.
+  Offset? _selectStart;
+
   @override
   void initState() {
     super.initState();
     widget.pinching.addListener(_onPinching);
+    _live.selection = widget.selection;
   }
 
   @override
   void didUpdateWidget(PageCanvas old) {
     super.didUpdateWidget(old);
+    if (old.selection != widget.selection) {
+      _live
+        ..selection = widget.selection
+        ..update();
+    }
     if (old.pinching != widget.pinching) {
       old.pinching.removeListener(_onPinching);
       widget.pinching.addListener(_onPinching);
@@ -198,8 +223,17 @@ class _PageCanvasState extends State<PageCanvas> {
     final eraser =
         widget.settings.tool == Tool.eraser ||
         e.kind == PointerDeviceKind.invertedStylus;
-    _activeTool = eraser ? Tool.eraser : Tool.pen;
-    if (eraser) {
+    final select = !eraser && widget.settings.tool == Tool.select;
+    _activeTool = eraser
+        ? Tool.eraser
+        : select
+        ? Tool.select
+        : Tool.pen;
+    if (select) {
+      _selectStart = pos;
+      _live.selecting = Rect.fromPoints(pos, pos);
+      _live.update();
+    } else if (eraser) {
       _eraseBefore = List.of(widget.model.page.strokes);
       _erasedAny = false;
       _lastErase = pos;
@@ -218,6 +252,14 @@ class _PageCanvasState extends State<PageCanvas> {
     final pos = _toPage(e.localPosition);
     if (_activeTool == Tool.eraser) {
       _eraseTo(pos);
+      return;
+    }
+    if (_activeTool == Tool.select) {
+      final start = _selectStart;
+      if (start != null) {
+        _live.selecting = Rect.fromPoints(start, pos);
+        _live.update();
+      }
       return;
     }
     final stroke = _live.stroke;
@@ -251,7 +293,18 @@ class _PageCanvasState extends State<PageCanvas> {
     _pointer = null;
     _pointerKind = null;
     widget.penDown.value = false;
-    if (_activeTool == Tool.eraser) {
+    if (_activeTool == Tool.select) {
+      final rect = _live.selecting;
+      _live.selecting = null;
+      _selectStart = null;
+      if (!cancelled && rect != null) {
+        const page = Rect.fromLTWH(0, 0, kPageWidth, kPageHeight);
+        final area = rect.intersect(page);
+        // A tap (or a sliver) clears the selection instead.
+        final big = area.width >= 12 && area.height >= 12;
+        widget.onSelect?.call(big ? area : null);
+      }
+    } else if (_activeTool == Tool.eraser) {
       final before = _eraseBefore;
       if (_erasedAny && before != null) {
         widget.onAction(
@@ -288,6 +341,7 @@ class _PageCanvasState extends State<PageCanvas> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _scale = constraints.maxWidth / kPageWidth;
+        _live.selectionColor = Theme.of(context).colorScheme.primary;
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: _down,
@@ -316,6 +370,11 @@ class _LiveLayer extends ChangeNotifier {
   Stroke? stroke;
   Offset? eraser;
   double eraserRadius = 14;
+
+  /// The box being dragged with the select tool, and the finished one.
+  Rect? selecting;
+  Rect? selection;
+  Color selectionColor = const Color(0xFF3F51B5);
   void update() => notifyListeners();
 }
 
@@ -354,6 +413,8 @@ class _LivePainter extends CustomPainter {
     canvas.scale(scale);
     final stroke = live.stroke;
     if (stroke != null) paintStroke(canvas, stroke);
+    final box = live.selecting ?? live.selection;
+    if (box != null) _paintSelection(canvas, box, scale, live.selectionColor);
     final eraser = live.eraser;
     if (eraser != null) {
       canvas.drawCircle(
@@ -370,4 +431,33 @@ class _LivePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LivePainter old) => old.live != live;
+
+  /// A tinted box with a dashed outline, the same thickness at any zoom.
+  static void _paintSelection(Canvas canvas, Rect box, double scale, Color c) {
+    final rect = Rect.fromLTRB(
+      box.left,
+      box.top,
+      math.max(box.right, box.left + 1),
+      math.max(box.bottom, box.top + 1),
+    );
+    canvas.drawRect(rect, Paint()..color = c.withValues(alpha: 0.08));
+    final paint = Paint()
+      ..color = c
+      ..strokeWidth = 1.5 / scale
+      ..style = PaintingStyle.stroke;
+    final dash = 6 / scale, gap = 4 / scale;
+    void dashed(Offset a, Offset b) {
+      final length = (b - a).distance;
+      final dir = (b - a) / length;
+      for (var d = 0.0; d < length; d += dash + gap) {
+        final end = math.min(d + dash, length);
+        canvas.drawLine(a + dir * d, a + dir * end, paint);
+      }
+    }
+
+    dashed(rect.topLeft, rect.topRight);
+    dashed(rect.topRight, rect.bottomRight);
+    dashed(rect.bottomRight, rect.bottomLeft);
+    dashed(rect.bottomLeft, rect.topLeft);
+  }
 }

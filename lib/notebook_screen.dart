@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'ai.dart';
+import 'ai_panel.dart';
 import 'app_theme.dart';
 import 'editing.dart';
 import 'models.dart';
@@ -53,10 +55,12 @@ class NotebookScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.notebook,
+    this.ai = const PlaceholderAiHelper(),
   });
 
   final NoteStore store;
   final Notebook notebook;
+  final AiHelper ai;
 
   @override
   State<NotebookScreen> createState() => _NotebookScreenState();
@@ -86,6 +90,10 @@ class _NotebookScreenState extends State<NotebookScreen>
   Timer? _saveTimer;
 
   Tool _tool = Tool.pen;
+
+  /// The area picked with the select tool, to ask AI about.
+  ({PageModel model, Rect rect})? _selection;
+  bool _capturing = false;
   late int _color;
   late List<int> _colorHistory;
   late double _width;
@@ -642,6 +650,39 @@ class _NotebookScreenState extends State<NotebookScreen>
     });
   }
 
+  void _setTool(Tool tool) {
+    setState(() {
+      _tool = tool;
+      if (tool != Tool.select) _selection = null;
+    });
+  }
+
+  /// The selection, if it is still showing (select tool on, page exists).
+  ({PageModel model, Rect rect})? get _activeSelection {
+    final selection = _selection;
+    if (_tool != Tool.select || selection == null) return null;
+    return _pages.contains(selection.model) ? selection : null;
+  }
+
+  Future<void> _askAi() async {
+    final selection = _activeSelection;
+    if (selection == null || _capturing) return;
+    setState(() => _capturing = true);
+    try {
+      final image = await renderSelection(selection.model.page, selection.rect);
+      if (!mounted) return;
+      setState(() => _capturing = false);
+      await showAiPanel(context, image: image, ai: widget.ai);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t capture the selection: $e')),
+      );
+    } finally {
+      if (mounted && _capturing) setState(() => _capturing = false);
+    }
+  }
+
   void _toggleFingerDraws() {
     setState(() => _fingerDraws = !_fingerDraws);
     _store.setSetting('fingerDraws', _fingerDraws);
@@ -663,6 +704,8 @@ class _NotebookScreenState extends State<NotebookScreen>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isPen = _tool == Tool.pen;
+    final isEraser = _tool == Tool.eraser;
+    final selection = _activeSelection;
     final settings = ToolSettings(
       tool: _tool,
       color: _color,
@@ -680,15 +723,22 @@ class _NotebookScreenState extends State<NotebookScreen>
           IconButton(
             tooltip: 'Pen',
             isSelected: isPen,
-            onPressed: () => setState(() => _tool = Tool.pen),
+            onPressed: () => _setTool(Tool.pen),
             icon: const Icon(Icons.edit),
             style: _selectedStyle(scheme),
           ),
           IconButton(
             tooltip: 'Eraser',
-            isSelected: !isPen,
-            onPressed: () => setState(() => _tool = Tool.eraser),
+            isSelected: isEraser,
+            onPressed: () => _setTool(Tool.eraser),
             icon: const _EraserIcon(),
+            style: _selectedStyle(scheme),
+          ),
+          IconButton(
+            tooltip: 'Select an area to ask AI about',
+            isSelected: _tool == Tool.select,
+            onPressed: () => _setTool(Tool.select),
+            icon: const Icon(Icons.highlight_alt),
             style: _selectedStyle(scheme),
           ),
           _ColorPicker(
@@ -703,7 +753,7 @@ class _NotebookScreenState extends State<NotebookScreen>
             pageScale: _pageWidth(_zoom) / kPageWidth,
             onChanged: _changeWidth,
             onChangeEnd: (w) => _store.setSetting('penWidth', w),
-            erasing: !isPen,
+            erasing: isEraser,
             eraserSize: _eraserSize,
             eraserRadius: settings.eraserRadius,
             onEraserChanged: _changeEraserSize,
@@ -761,7 +811,25 @@ class _NotebookScreenState extends State<NotebookScreen>
             onPointerUp: _pointerUp,
             onPointerCancel: _pointerUp,
             onPointerSignal: _pointerSignal,
-            child: ClipRect(child: _scrollArea(settings)),
+            child: Stack(
+              children: [
+                Positioned.fill(child: ClipRect(child: _scrollArea(settings))),
+                if (_tool == Tool.select)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 20,
+                    child: Center(
+                      child: _SelectionBar(
+                        hasSelection: selection != null,
+                        busy: _capturing,
+                        onAsk: _askAi,
+                        onClear: () => setState(() => _selection = null),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           );
         },
       ),
@@ -891,6 +959,14 @@ class _NotebookScreenState extends State<NotebookScreen>
                   penDown: _penDown,
                   pinching: _pinching,
                   onAction: _onAction,
+                  selection: _activeSelection?.model == model
+                      ? _activeSelection?.rect
+                      : null,
+                  onSelect: (rect) => setState(
+                    () => _selection = rect == null
+                        ? null
+                        : (model: model, rect: rect),
+                  ),
                 ),
               ),
             ),
@@ -1027,6 +1103,67 @@ class _BlankPaperPainter extends CustomPainter {
 
 /// Two fingers on the notebook. It takes effect once they move past
 /// [_pinchSlop], so two resting fingers (or a palm) don't nudge the view.
+/// Floats over the pages while the select tool is on: a hint, then the
+/// Ask AI button once an area is selected.
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({
+    required this.hasSelection,
+    required this.busy,
+    required this.onAsk,
+    required this.onClear,
+  });
+
+  final bool hasSelection;
+  final bool busy;
+  final VoidCallback onAsk;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      elevation: 4,
+      shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: hasSelection
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FilledButton.icon(
+                    onPressed: busy ? null : onAsk,
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_awesome),
+                    label: const Text('Ask AI'),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Clear selection',
+                    onPressed: onClear,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Text(
+                  'Drag a box around the part you want help with',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+      ),
+    );
+  }
+}
+
 class _Pinch {
   _Pinch(this.a, this.b, Offset pa, Offset pb)
     : startFocal = (pa + pb) / 2,

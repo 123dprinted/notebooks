@@ -19,6 +19,7 @@ Screen) and works offline.
 - Notes are saved on the device (IndexedDB); backup export and import as a file
 - Optional sync through your own server (below): notes on every device, still works offline
 - Two looks, switched from the palette button: Classic, and a dark Terminal look
+- Select an area and ask an AI about it (the panel and selection work; no AI is connected yet)
 
 ## Build and run
 

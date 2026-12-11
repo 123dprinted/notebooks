@@ -1,0 +1,60 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:class_notes/ai.dart';
+import 'package:class_notes/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Width and height from a PNG's header.
+(int, int) pngSize(Uint8List png) {
+  final data = ByteData.sublistView(png);
+  return (data.getUint32(16), data.getUint32(20));
+}
+
+void main() {
+  final page = NotebookPage(
+    id: 'p',
+    strokes: [
+      Stroke(color: 0xFF000000, width: 3)
+        ..add(100, 100, 0.5)
+        ..add(300, 150, 0.5),
+    ],
+  );
+
+  testWidgets('a small selection is scaled up 4× into a PNG', (tester) async {
+    final image = (await tester.runAsync(
+      () => renderSelection(page, const ui.Rect.fromLTWH(50, 50, 300, 150)),
+    ))!;
+    expect(image.png.sublist(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
+    expect((image.width, image.height), (1200, 600));
+    expect(pngSize(image.png), (1200, 600));
+  });
+
+  testWidgets('a big selection is capped at the maximum edge', (tester) async {
+    final image = (await tester.runAsync(
+      () => renderSelection(page, const ui.Rect.fromLTWH(0, 0, 1000, 500)),
+    ))!;
+    expect((image.width, image.height), (aiMaxImageEdge, 784));
+    expect(pngSize(image.png), (aiMaxImageEdge, 784));
+  });
+
+  test('the placeholder describes what would be sent', () async {
+    final image = AiImage(png: Uint8List(2048), width: 640, height: 320);
+    final reply = await const PlaceholderAiHelper().ask(
+      AiRequest(
+        image: image,
+        history: const [AiTurn.user('hi'), AiTurn.assistant('hello')],
+        prompt: 'What\'s the next step?',
+      ),
+    );
+    expect(reply, contains('640 × 320 px image (2 KB)'));
+    expect(reply, contains('2 earlier messages'));
+    expect(reply, contains('"What\'s the next step?"'));
+    expect(const PlaceholderAiHelper().isConnected, isFalse);
+  });
+
+  test('instructions ask for plain-text math', () {
+    expect(aiInstructions, contains('Unicode'));
+    expect(aiQuickPrompts, contains('What\'s the next step?'));
+  });
+}
