@@ -9,7 +9,8 @@ enum UiStyle {
   /// Material, light, rounded: the original look.
   classic('Classic'),
 
-  /// Dark and flat with a monospace font, like a terminal or Discord.
+  /// Dark and flat with a monospace font and the Nord colors, like a
+  /// terminal.
   terminal('Terminal');
 
   const UiStyle(this.label);
@@ -60,34 +61,34 @@ ThemeData buildTheme(UiStyle style) => switch (style) {
   UiStyle.terminal => _terminalTheme(),
 };
 
-// Terminal palette: Discord-like dark grays with a terminal-green accent.
-const _bg = Color(0xFF1E1F22); // darkest: window background
-const _panel = Color(0xFF2B2D31); // bars, menus, dialogs
-const _raised = Color(0xFF313338); // cards
-const _line = Color(0xFF3F4147); // borders
-const _text = Color(0xFFDBDEE1);
-const _muted = Color(0xFF949BA4);
-const _green = Color(0xFF3FB950);
-const _red = Color(0xFFF23F43);
-const _blurple = Color(0xFF5865F2);
+// Terminal palette: Nord (https://www.nordtheme.com), nord0–nord15.
+const _bg = Color(0xFF2E3440); // nord0: window background, inputs
+const _panel = Color(0xFF3B4252); // nord1: bars, menus, dialogs
+const _raised = Color(0xFF3B4252); // nord1: cards
+const _line = Color(0xFF4C566A); // nord3: borders
+const _text = Color(0xFFD8DEE9); // nord4
+const _muted = Color(0xFF9AA3B5); // nord4 dimmed toward nord3, still readable
+const _accent = Color(0xFF88C0D0); // nord8: Nord's main accent
+const _red = Color(0xFFBF616A); // nord11
+const _frost = Color(0xFF81A1C1); // nord9
 
 const terminalFont = 'AdwaitaMono';
 
 ThemeData _terminalTheme() {
   const scheme = ColorScheme(
     brightness: Brightness.dark,
-    primary: _green,
-    onPrimary: Color(0xFF07160B),
-    primaryContainer: Color(0xFF1C3A25),
-    onPrimaryContainer: Color(0xFF8FE3A2),
-    secondary: _blurple,
-    onSecondary: Colors.white,
-    secondaryContainer: Color(0xFF353B6E),
-    onSecondaryContainer: Color(0xFFDDE0FF),
-    tertiary: Color(0xFFF0B232),
-    onTertiary: Color(0xFF231A00),
+    primary: _accent,
+    onPrimary: _bg,
+    primaryContainer: Color(0xFF5E81AC), // nord10
+    onPrimaryContainer: Color(0xFFECEFF4), // nord6
+    secondary: _frost,
+    onSecondary: _bg,
+    secondaryContainer: Color(0xFF434C5E), // nord2
+    onSecondaryContainer: Color(0xFFECEFF4),
+    tertiary: Color(0xFFEBCB8B), // nord13
+    onTertiary: _bg,
     error: _red,
-    onError: Colors.white,
+    onError: Color(0xFFECEFF4),
     surface: _raised,
     onSurface: _text,
     onSurfaceVariant: _muted,
@@ -95,12 +96,12 @@ ThemeData _terminalTheme() {
     surfaceContainerLow: _panel,
     surfaceContainer: _panel,
     surfaceContainerHigh: _raised,
-    surfaceContainerHighest: Color(0xFF393C41),
+    surfaceContainerHighest: Color(0xFF434C5E),
     outline: _line,
-    outlineVariant: Color(0xFF2E3035),
+    outlineVariant: Color(0xFF3B4252),
     inverseSurface: _text,
     onInverseSurface: _bg,
-    inversePrimary: Color(0xFF1E7A33),
+    inversePrimary: Color(0xFF5E81AC),
     shadow: Colors.black,
     scrim: Colors.black,
   );
@@ -130,7 +131,7 @@ ThemeData _terminalTheme() {
       elevation: 0,
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
-      shape: Border(bottom: BorderSide(color: Color(0xFF1A1B1E), width: 1)),
+      shape: Border(bottom: BorderSide(color: Color(0xFF272C36), width: 1)),
       titleTextStyle: TextStyle(
         fontFamily: terminalFont,
         fontSize: 17,
@@ -155,8 +156,8 @@ ThemeData _terminalTheme() {
     ),
     menuTheme: MenuThemeData(style: menuStyle),
     floatingActionButtonTheme: const FloatingActionButtonThemeData(
-      backgroundColor: _green,
-      foregroundColor: Color(0xFF07160B),
+      backgroundColor: _accent,
+      foregroundColor: _bg,
       elevation: 0,
       focusElevation: 0,
       hoverElevation: 0,
@@ -188,11 +189,11 @@ ThemeData _terminalTheme() {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: radius,
-        borderSide: BorderSide(color: _green, width: 1.5),
+        borderSide: BorderSide(color: _accent, width: 1.5),
       ),
     ),
     tooltipTheme: const TooltipThemeData(
-      decoration: BoxDecoration(color: Color(0xFF111214), borderRadius: radius),
+      decoration: BoxDecoration(color: Color(0xFF242933), borderRadius: radius),
       textStyle: TextStyle(
         fontFamily: terminalFont,
         color: _text,
@@ -206,8 +207,8 @@ ThemeData _terminalTheme() {
       behavior: SnackBarBehavior.floating,
     ),
     sliderTheme: const SliderThemeData(
-      activeTrackColor: _green,
-      thumbColor: _green,
+      activeTrackColor: _accent,
+      thumbColor: _accent,
       inactiveTrackColor: _line,
     ),
   );

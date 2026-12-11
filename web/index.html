@@ -52,7 +52,7 @@
     try {
       if (localStorage.getItem('classNotesUi') === 'terminal') {
         document.documentElement.classList.add('terminal');
-        document.querySelector('meta[name="theme-color"]').content = '#2B2D31';
+        document.querySelector('meta[name="theme-color"]').content = '#3B4252';
       }
     } catch (_) {}
   </script>
@@ -86,18 +86,18 @@
     }
     #splash h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: 0.3px; }
     #splash p { margin: 0; font-size: 15px; opacity: 0.8; min-height: 1.2em; }
-    /* Terminal look */
-    html.terminal, html.terminal body, html.terminal #splash { background: #1E1F22; }
-    html.terminal #splash { color: #DBDEE1; font-family: ui-monospace, Menlo, "Adwaita Mono", monospace; }
-    html.terminal #splash .page { border-radius: 4px; box-shadow: 0 0 0 1px #3F4147; }
-    html.terminal #splash .ink { stroke: #3FB950; }
+    /* Terminal look (Nord colors) */
+    html.terminal, html.terminal body, html.terminal #splash { background: #2E3440; }
+    html.terminal #splash { color: #D8DEE9; font-family: ui-monospace, Menlo, "Adwaita Mono", monospace; }
+    html.terminal #splash .page { border-radius: 4px; box-shadow: 0 0 0 1px #4C566A; }
+    html.terminal #splash .ink { stroke: #88C0D0; }
     html.terminal #splash h1 { font-family: inherit; font-size: 22px; }
-    html.terminal #splash h1::before { content: "> "; color: #3FB950; }
+    html.terminal #splash h1::before { content: "> "; color: #88C0D0; }
     html.terminal #splash h1::after {
       content: ""; display: inline-block; width: 0.55em; height: 1em; margin-left: 4px;
-      vertical-align: -0.12em; background: #3FB950; animation: blink 1s steps(1) infinite;
+      vertical-align: -0.12em; background: #88C0D0; animation: blink 1s steps(1) infinite;
     }
-    html.terminal #splash p { color: #949BA4; opacity: 1; text-transform: lowercase; }
+    html.terminal #splash p { color: #9AA3B5; opacity: 1; text-transform: lowercase; }
     @keyframes blink { 50% { opacity: 0; } }
     @media (prefers-reduced-motion: reduce) {
       html.terminal #splash h1::after { animation: none; }
