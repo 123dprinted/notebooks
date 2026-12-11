@@ -88,11 +88,15 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
 
 1. Test on the iPad. Plain http over the LAN works for drawing, but the share sheet and offline
    use need HTTPS.
-2. Permanent HTTPS hosting (GitHub Pages, Cloudflare Pages or Netlify; all free). Before creating
-   a repo or publishing, ask the user. Their GitHub account status is unknown. The project is not
-   yet a git repo.
+2. Permanent HTTPS hosting. The code is on GitHub (public): https://github.com/123dprinted/class-notes
+   (branch `main`; this repo's commit email is the GitHub noreply address, set in local git
+   config). GitHub Pages is the likely host; ask before enabling it or publishing.
 3. Added 2026-12-11 and tested in desktop Chrome (with synthetic touch events for swipe and
    pinch): zoom, horizontal page swiping, the one-row toolbar. Not yet tested on the iPad.
    Testing tip: synthetic `PointerEvent`s on `flutter-view` need clientX/Y multiplied by
    `devicePixelRatio`. Use http://127.0.0.1:8765 to test with storage separate from localhost.
 4. Possible features: highlighter, lasso select, PDF export.
+5. Parked idea: select an area and ask an AI for help (e.g. next step of an integral). Options
+   discussed: Claude API direct from the browser (user's key stored on the device, header
+   `anthropic-dangerous-direct-browser-access`), or the user's own llama.cpp server with a vision
+   model (best guess: Qwen3.8-27B Q5_K_S with its mmproj file). Test on real handwriting first.
