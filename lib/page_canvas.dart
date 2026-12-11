@@ -98,6 +98,7 @@ class PageCanvas extends StatefulWidget {
     required this.onAction,
     this.selection,
     this.onSelect,
+    this.selectionBadge,
   });
 
   final PageModel model;
@@ -116,6 +117,14 @@ class PageCanvas extends StatefulWidget {
   /// Called when a select drag ends, with the area, or with null for a tap
   /// (which clears the selection).
   final ValueChanged<Rect?>? onSelect;
+
+  /// Shown over the top-left corner of [selection] (the Ask AI button).
+  /// It sits outside the drawing area's pointer handling, so tapping it
+  /// doesn't start a new selection.
+  final Widget? selectionBadge;
+
+  /// The badge's size; it is centered on the corner, kept on the page.
+  static const badgeSize = 44.0;
 
   @override
   State<PageCanvas> createState() => _PageCanvasState();
@@ -342,7 +351,7 @@ class _PageCanvasState extends State<PageCanvas> {
       builder: (context, constraints) {
         _scale = constraints.maxWidth / kPageWidth;
         _live.selectionColor = Theme.of(context).colorScheme.primary;
-        return Listener(
+        final canvas = Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: _down,
           onPointerMove: _move,
@@ -359,6 +368,25 @@ class _PageCanvasState extends State<PageCanvas> {
               RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),
             ],
           ),
+        );
+        final badge = widget.selectionBadge;
+        final selection = widget.selection;
+        if (badge == null || selection == null) return canvas;
+        const size = PageCanvas.badgeSize;
+        final maxX = math.max(0.0, constraints.maxWidth - size);
+        final maxY = math.max(0.0, constraints.maxHeight - size);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            canvas,
+            Positioned(
+              left: (selection.left * _scale - size / 2).clamp(0.0, maxX),
+              top: (selection.top * _scale - size / 2).clamp(0.0, maxY),
+              width: size,
+              height: size,
+              child: badge,
+            ),
+          ],
         );
       },
     );

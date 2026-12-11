@@ -814,19 +814,12 @@ class _NotebookScreenState extends State<NotebookScreen>
             child: Stack(
               children: [
                 Positioned.fill(child: ClipRect(child: _scrollArea(settings))),
-                if (_tool == Tool.select)
-                  Positioned(
+                if (_tool == Tool.select && selection == null)
+                  const Positioned(
                     left: 0,
                     right: 0,
                     bottom: 20,
-                    child: Center(
-                      child: _SelectionBar(
-                        hasSelection: selection != null,
-                        busy: _capturing,
-                        onAsk: _askAi,
-                        onClear: () => setState(() => _selection = null),
-                      ),
-                    ),
+                    child: Center(child: _SelectHint()),
                   ),
               ],
             ),
@@ -962,6 +955,10 @@ class _NotebookScreenState extends State<NotebookScreen>
                   selection: _activeSelection?.model == model
                       ? _activeSelection?.rect
                       : null,
+                  selectionBadge: _AskAiBadge(
+                    busy: _capturing,
+                    onPressed: _askAi,
+                  ),
                   onSelect: (rect) => setState(
                     () => _selection = rect == null
                         ? null
@@ -1103,20 +1100,10 @@ class _BlankPaperPainter extends CustomPainter {
 
 /// Two fingers on the notebook. It takes effect once they move past
 /// [_pinchSlop], so two resting fingers (or a palm) don't nudge the view.
-/// Floats over the pages while the select tool is on: a hint, then the
-/// Ask AI button once an area is selected.
-class _SelectionBar extends StatelessWidget {
-  const _SelectionBar({
-    required this.hasSelection,
-    required this.busy,
-    required this.onAsk,
-    required this.onClear,
-  });
-
-  final bool hasSelection;
-  final bool busy;
-  final VoidCallback onAsk;
-  final VoidCallback onClear;
+/// Floats over the pages while the select tool is on and nothing is
+/// selected yet.
+class _SelectHint extends StatelessWidget {
+  const _SelectHint();
 
   @override
   Widget build(BuildContext context) {
@@ -1126,39 +1113,53 @@ class _SelectionBar extends StatelessWidget {
       elevation: 4,
       shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: hasSelection
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  FilledButton.icon(
-                    onPressed: busy ? null : onAsk,
-                    icon: busy
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.auto_awesome),
-                    label: const Text('Ask AI'),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: 'Clear selection',
-                    onPressed: onClear,
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                child: Text(
-                  'Drag a box around the part you want help with',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Text(
+          'Drag a box around the part you want help with',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+      ),
+    );
+  }
+}
+
+/// Claude's coral, for the Ask AI badge.
+const _aiBadgeColor = Color(0xFFD97757);
+
+/// The Ask AI button, hovering over the selection's top-left corner.
+class _AskAiBadge extends StatelessWidget {
+  const _AskAiBadge({required this.busy, required this.onPressed});
+
+  final bool busy;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Ask AI about this',
+      child: Material(
+        color: _aiBadgeColor,
+        shape: const CircleBorder(
+          side: BorderSide(color: Colors.white, width: 2),
+        ),
+        elevation: 4,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: busy ? null : onPressed,
+          child: Center(
+            child: busy
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                // To use a logo image instead: add it under assets/, list it
+                // in pubspec.yaml, and use Image.asset(...) here.
+                : const Icon(Icons.auto_awesome, color: Colors.white, size: 22),
+          ),
+        ),
       ),
     );
   }

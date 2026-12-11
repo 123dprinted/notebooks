@@ -131,8 +131,11 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    `devicePixelRatio`. Use http://127.0.0.1:8765 to test with storage separate from localhost.
 4. Possible features: highlighter, lasso select, PDF export.
 5. Ask AI about a selected area (e.g. next step of an integral). Everything except the AI
-   connection was built 2026-12-11: the select tool (`Tool.select`, dashed box, floating
-   `_SelectionBar`), `renderSelection` (ink on white, no paper lines, ≤1568 px long edge, up to
+   connection was built 2026-12-11: the select tool (`Tool.select`, dashed box, a hint
+   (`_SelectHint`) until something is selected, then a coral `_AskAiBadge` on the box's top-left
+   corner, placed by `PageCanvas.selectionBadge` outside the canvas `Listener` so tapping it
+   doesn't start a new selection; it's a sparkle icon, not the trademarked Claude logo, which
+   the user can swap in as an asset), `renderSelection` (ink on white, no paper lines, ≤1568 px long edge, up to
    4× upscale), the panel `lib/ai_panel.dart` (quick prompts, follow-ups, copy), and in
    `lib/ai.dart` the `AiHelper` interface, `AiRequest` (image + history + prompt +
    `aiInstructions` system prompt, which asks for plain-Unicode math since replies are plain
