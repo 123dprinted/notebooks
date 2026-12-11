@@ -1,0 +1,1468 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'editing.dart';
+import 'models.dart';
+import 'page_canvas.dart';
+import 'painting.dart';
+import 'storage.dart';
+
+/// The starting "Recent" colors, before you've picked any of your own.
+const defaultColors = <int>[
+  0xFF1E1E1E, // black
+  0xFF1F5FBF, // blue
+  0xFFD22F2F, // red
+  0xFF2E8B57, // green
+];
+
+/// How many recent colors the picker remembers.
+const _historySize = 10;
+
+const double minPenWidth = 1;
+const double maxPenWidth = 12;
+
+/// Zoom 1 fits the page to the window width (at most 1000 px wide).
+const double minZoom = 0.5;
+const double maxZoom = 3.0;
+const _zoomSteps = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
+
+// Pages sit side by side in a horizontal strip. These sizes are fixed so a
+// zoom can keep the spot under your fingers in place without waiting for
+// layout.
+const double _edgePad = 16; // above and below the pages
+const double _sideGap = 16; // left and right of each page
+const double _labelHeight = 48; // the "Page 1 of 3" row under a page
+
+/// A swipe faster than this (logical px/s) flips to the next page. Slower
+/// drags just move the view and leave it where you let go. Set well above a
+/// pan's usual lift-off speed, so ending a pan doesn't flip.
+const double _flipVelocity = 700;
+const double _pinchSlop = 16; // finger travel before a pinch takes effect
+
+class NotebookScreen extends StatefulWidget {
+  const NotebookScreen({
+    super.key,
+    required this.store,
+    required this.notebook,
+  });
+
+  final NoteStore store;
+  final Notebook notebook;
+
+  @override
+  State<NotebookScreen> createState() => _NotebookScreenState();
+}
+
+class _NotebookScreenState extends State<NotebookScreen>
+    with WidgetsBindingObserver {
+  late final List<PageModel> _pages;
+  final _history = History();
+  final _penDown = ValueNotifier<bool>(false);
+  final _pinching = ValueNotifier<bool>(false);
+  final _preview = ValueNotifier<Matrix4>(Matrix4.identity());
+  // They start with the first page in view (see [_pageOffset]); the
+  // viewport size is known by the time they attach.
+  late final _hScroll = _StartOffsetController(() => _pageOffset(0));
+  late final _vScroll = _StartOffsetController(() => _slackY);
+  final _touches = <int, Offset>{};
+  final _pens = <int>{};
+  _Pinch? _pinch;
+  Size _viewport = Size.zero;
+  late double _zoom;
+  final _dirtyPages = <String>{};
+  bool _notebookDirty = false;
+  Timer? _saveTimer;
+
+  Tool _tool = Tool.pen;
+  late int _color;
+  late List<int> _colorHistory;
+  late double _width;
+  late bool _fingerDraws;
+
+  NoteStore get _store => widget.store;
+  Notebook get _notebook => widget.notebook;
+
+  @override
+  void initState() {
+    super.initState();
+    _pages = [
+      for (final id in _notebook.pageIds) PageModel(_store.loadPage(id)),
+    ];
+    _color = _store.setting<int>('penColor', defaultColors.first);
+    final saved = _store.setting<String>('colorHistory', '');
+    _colorHistory = saved.isEmpty
+        ? [...defaultColors]
+        : [for (final part in saved.split(',')) ?int.tryParse(part)];
+    _width = _store
+        .setting<double>('penWidth', 3.5)
+        .clamp(minPenWidth, maxPenWidth);
+    _fingerDraws = _store.setting<bool>('fingerDraws', false);
+    _zoom = _store.setting<double>('zoom', 1.0).clamp(minZoom, maxZoom);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _save();
+    _penDown.dispose();
+    _pinching.dispose();
+    _preview.dispose();
+    _hScroll.dispose();
+    _vScroll.dispose();
+    for (final p in _pages) {
+      p.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Save right away when the app is hidden: iPadOS may close it.
+    if (state != AppLifecycleState.resumed) _save();
+  }
+
+  // ---- Saving ----
+
+  void _markDirty(PageModel model) {
+    _dirtyPages.add(model.page.id);
+    _notebookDirty = true;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), _save);
+  }
+
+  void _save() {
+    _saveTimer?.cancel();
+    for (final model in _pages) {
+      if (_dirtyPages.contains(model.page.id)) _store.savePage(model.page);
+    }
+    _dirtyPages.clear();
+    if (_notebookDirty) {
+      _notebookDirty = false;
+      _notebook.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      _store.saveNotebook(_notebook);
+    }
+  }
+
+  // ---- Editing ----
+
+  PageModel? _modelFor(String pageId) {
+    for (final m in _pages) {
+      if (m.page.id == pageId) return m;
+    }
+    return null;
+  }
+
+  void _onAction(PageModel model, EditAction action) {
+    _history.push(action);
+    _markDirty(model);
+    setState(() {});
+  }
+
+  void _undo() {
+    // Skip changes on pages that have since been deleted.
+    while (_history.canUndo) {
+      final action = _history.undo()!;
+      final model = _modelFor(action.pageId);
+      if (model == null) continue;
+      action.revert(model.page);
+      model.changed();
+      _markDirty(model);
+      break;
+    }
+    setState(() {});
+  }
+
+  void _redo() {
+    while (_history.canRedo) {
+      final action = _history.redo()!;
+      final model = _modelFor(action.pageId);
+      if (model == null) continue;
+      action.apply(model.page);
+      model.changed();
+      _markDirty(model);
+      break;
+    }
+    setState(() {});
+  }
+
+  // ---- Pages ----
+
+  void _insertPage(int index, {bool show = true}) {
+    final model = PageModel(NotebookPage(id: newId()));
+    setState(() {
+      _pages.insert(index, model);
+      _notebook.pageIds.insert(index, model.page.id);
+    });
+    _markDirty(model);
+    if (show) _showPage(index);
+  }
+
+  /// A new page can follow only a page with writing on it, so the notebook
+  /// never fills up with blank pages.
+  bool _canAddAfter(int index) => _pages[index].page.strokes.isNotEmpty;
+
+  /// Whether a faded blank page waits after the last page. Swiping onto it
+  /// makes it a real page.
+  bool get _hasNextBlank => _canAddAfter(_pages.length - 1);
+
+  /// Pages in the strip, counting the blank one.
+  int get _stripItems => _pages.length + (_hasNextBlank ? 1 : 0);
+
+  /// Where the strip was when the current finger drag began, so a page
+  /// flip moves exactly one page from there and keeps your offset.
+  double? _dragStart;
+
+  /// When scrolling stops with the blank page in the middle of the window,
+  /// turn it into a real page.
+  bool _onStripScroll(ScrollNotification n) {
+    if (n.depth != 0 || n.metrics.axis != Axis.horizontal) return false;
+    if (n is ScrollStartNotification && n.dragDetails != null) {
+      _dragStart = n.metrics.pixels;
+      return false;
+    }
+    if (n is! ScrollEndNotification) return false;
+    if (!_hasNextBlank || _pinching.value) return false;
+    final w = _pageWidth(_zoom);
+    final blankStart = _endPad(w) + _pages.length * _itemExtent(w);
+    final center = n.metrics.pixels + n.metrics.viewportDimension / 2;
+    if (center >= blankStart) {
+      // Not while the scroll view is still finishing its notification.
+      scheduleMicrotask(() {
+        if (mounted && _hasNextBlank) {
+          _insertPage(_pages.length, show: false);
+        }
+      });
+    }
+    return false;
+  }
+
+  void _clearPage(PageModel model) {
+    if (model.page.strokes.isEmpty) return;
+    final removed = clearPage(model.page);
+    model.changed();
+    _onAction(model, EditAction.erase(model.page.id, removed));
+  }
+
+  Future<void> _deletePage(PageModel model, int number) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Delete page $number?'),
+        content: const Text('This can\'t be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _pages.remove(model);
+      _notebook.pageIds.remove(model.page.id);
+    });
+    _dirtyPages.remove(model.page.id);
+    await _store.deletePage(model.page.id);
+    _notebookDirty = true;
+    _save();
+    // Its page widget is removed in the next frame; dispose after that.
+    WidgetsBinding.instance.addPostFrameCallback((_) => model.dispose());
+  }
+
+  // ---- Layout and zoom ----
+
+  double get _baseWidth =>
+      math.max(100, math.min(_viewport.width - 2 * _sideGap, kPageWidth));
+
+  double _pageWidth(double zoom) => _baseWidth * zoom;
+
+  double _paperHeight(double pageWidth) => pageWidth * kPageHeight / kPageWidth;
+
+  /// Width of one page with its gaps: the distance from page to page.
+  double _itemExtent(double pageWidth) => pageWidth + 2 * _sideGap;
+
+  // Free space around the pages: half a window on every side, so you can
+  // push a page anywhere until its edge reaches the middle of the screen and
+  // it stays there. (Without it, the ends of the strip are the scroll
+  // limits, and a pan there bounces the page back to the center.)
+
+  /// Space before the first page and after the last.
+  double _endPad(double pageWidth) => _viewport.width / 2;
+
+  /// Space above and below the pages.
+  double get _slackY => _viewport.height / 2;
+
+  /// Top of the paper within the strip.
+  double get _pageTop => _slackY + _edgePad;
+
+  double _stripWidth(double pageWidth) =>
+      2 * _endPad(pageWidth) + _stripItems * _itemExtent(pageWidth);
+
+  double _stripHeight(double pageWidth) =>
+      _pageTop + _paperHeight(pageWidth) + _labelHeight + _slackY;
+
+  /// The strip offset that shows page [index]: centered when it fits the
+  /// window, else its left edge at the window's left edge.
+  double _pageOffset(int index) {
+    if (_viewport == Size.zero) return 0;
+    final w = _pageWidth(_zoom), e = _itemExtent(w);
+    final start = _endPad(w) + index * e;
+    return e <= _viewport.width ? start + (e - _viewport.width) / 2 : start;
+  }
+
+  /// Where strip position [x] (at page width [w0]) ends up at width [w1].
+  double _mapX(double x, double w0, double w1) {
+    final rel = x - _endPad(w0);
+    final start1 = _endPad(w1);
+    if (rel <= 0) return start1 + rel;
+    final e0 = _itemExtent(w0), e1 = _itemExtent(w1);
+    final i = (rel / e0).floor();
+    final n = _stripItems;
+    if (i >= n) {
+      return start1 + n * e1 + (rel - n * e0);
+    }
+    final within = rel - i * e0;
+    final double within1;
+    if (within <= _sideGap) {
+      within1 = within;
+    } else if (within <= _sideGap + w0) {
+      within1 = _sideGap + (within - _sideGap) * w1 / w0;
+    } else {
+      within1 = within + w1 - w0;
+    }
+    return start1 + i * e1 + within1;
+  }
+
+  /// Where strip position [y] (at page width [w0]) ends up at width [w1].
+  double _mapY(double y, double w0, double w1) {
+    final rel = y - _pageTop;
+    if (rel <= 0) return y;
+    final h0 = _paperHeight(w0), h1 = _paperHeight(w1);
+    if (rel <= h0) return _pageTop + rel * w1 / w0;
+    return y + h1 - h0;
+  }
+
+  /// Stops any fling or snap animation, so it can't overwrite an offset
+  /// we set. (A finger that lands just before a pinch may have started a
+  /// scroll, which ends in a fling when the pinch locks scrolling.)
+  void _stopScrolling() {
+    for (final c in [_hScroll, _vScroll]) {
+      if (!c.hasClients) continue;
+      final p = c.position;
+      if (p is ScrollPositionWithSingleContext) p.goIdle();
+    }
+  }
+
+  /// Sets the zoom so the spot at [from] in the window moves to [to]
+  /// (for a button, both are the window's center).
+  void _setZoom(double zoom, {Offset? from, Offset? to}) {
+    zoom = zoom.clamp(minZoom, maxZoom);
+    from ??= _viewport.center(Offset.zero);
+    to ??= from;
+    if (_hScroll.hasClients && _vScroll.hasClients && _viewport != Size.zero) {
+      _stopScrolling();
+      final w0 = _pageWidth(_zoom), w1 = _pageWidth(zoom);
+      final x = (_mapX(_hScroll.offset + from.dx, w0, w1) - to.dx)
+          .clamp(0.0, math.max(0.0, _stripWidth(w1) - _viewport.width))
+          .toDouble();
+      final y = (_mapY(_vScroll.offset + from.dy, w0, w1) - to.dy)
+          .clamp(0.0, math.max(0.0, _stripHeight(w1) - _viewport.height))
+          .toDouble();
+      if (zoom == _zoom) {
+        // Nothing is laid out again, so move the views directly.
+        _hScroll.jumpTo(x);
+        _vScroll.jumpTo(y);
+      } else {
+        // The layout for the new zoom uses these offsets in the same frame,
+        // so the view doesn't jump.
+        _hScroll.position.correctPixels(x);
+        _vScroll.position.correctPixels(y);
+      }
+    }
+    if (zoom != _zoom) {
+      setState(() => _zoom = zoom);
+      _store.setSetting('zoom', zoom);
+    }
+  }
+
+  void _zoomStep(int direction) {
+    final next = direction > 0
+        ? _zoomSteps.firstWhere((z) => z > _zoom + 0.01, orElse: () => maxZoom)
+        : _zoomSteps.lastWhere((z) => z < _zoom - 0.01, orElse: () => minZoom);
+    _setZoom(next);
+  }
+
+  /// Where a quick swipe from [pixels] at [velocity] should land, or null
+  /// to just let the strip coast. A flip moves exactly one page from where
+  /// the drag began, so a page you placed off center stays off center; it
+  /// never re-centers. No flips when zoomed in past the window width (you
+  /// pan across a big page instead), nor past the first or last page.
+  double? _flipTarget(double pixels, double velocity) {
+    if (_viewport == Size.zero || velocity.abs() < _flipVelocity) return null;
+    final w = _pageWidth(_zoom), e = _itemExtent(w);
+    if (e > _viewport.width + 0.5) return null;
+    final start = _dragStart ?? pixels;
+    final dir = velocity > 0 ? 1 : -1;
+    // The page under the middle of the window when the drag began.
+    final current = ((start + _viewport.width / 2 - _endPad(w)) / e)
+        .floor()
+        .clamp(0, _stripItems - 1);
+    // One page on from the start, or further if the drag already went past.
+    var steps = 1;
+    while ((start + dir * steps * e - pixels) * dir < 0) {
+      steps++;
+    }
+    final target = current + dir * steps;
+    if (target < 0 || target >= _stripItems) return null;
+    return start + dir * steps * e;
+  }
+
+  /// Scrolls the strip so page [index] is in view.
+  void _showPage(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_hScroll.hasClients) return;
+      final pos = _hScroll.position;
+      final target = _pageOffset(index)
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      _hScroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  // Pinch zoom. A raw Listener sees every pointer, even ones the scroll
+  // views or pages are using, so it can watch for a second finger.
+
+  void _pointerDown(PointerDownEvent e) {
+    switch (e.kind) {
+      case PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus:
+        // Writing wins: a resting palm must not zoom. There is only one
+        // pencil, so forget any earlier pencil whose lift we never got.
+        _pens
+          ..clear()
+          ..add(e.pointer);
+        _endPinch(commit: false);
+      case PointerDeviceKind.touch:
+        _touches[e.pointer] = e.localPosition;
+        if (_touches.length == 2 && _pens.isEmpty && _pinch == null) {
+          final ids = _touches.keys.toList();
+          _pinch = _Pinch(ids[0], ids[1], _touches[ids[0]]!, _touches[ids[1]]!);
+          // Stops scrolling and finger drawing while two fingers are down.
+          _pinching.value = true;
+          // Locking scrolling ends any finger scroll in a fling on the next
+          // frame; stop it so the view holds still under the pinch.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_pinch != null) _stopScrolling();
+          });
+        }
+      default:
+    }
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    if (!_touches.containsKey(e.pointer)) return;
+    _touches[e.pointer] = e.localPosition;
+    final pinch = _pinch;
+    if (pinch == null || !pinch.uses(e.pointer)) return;
+    final a = _touches[pinch.a]!, b = _touches[pinch.b]!;
+    final focal = (a + b) / 2;
+    final span = math.max((a - b).distance, 1.0);
+    if (!pinch.active) {
+      if ((span - pinch.startSpan).abs() < _pinchSlop &&
+          (focal - pinch.startFocal).distance < _pinchSlop) {
+        return;
+      }
+      // Start measuring from here, so the view doesn't jump by the slop.
+      pinch
+        ..active = true
+        ..startFocal = focal
+        ..startSpan = span;
+    }
+    final zoom = (_zoom * span / pinch.startSpan).clamp(minZoom, maxZoom);
+    final s = zoom / _zoom;
+    pinch
+      ..zoom = zoom
+      ..focal = focal;
+    final t = focal - pinch.startFocal * s;
+    _preview.value = Matrix4.diagonal3Values(s, s, 1)
+      ..setTranslationRaw(t.dx, t.dy, 0);
+  }
+
+  void _pointerUp(PointerEvent e) {
+    _pens.remove(e.pointer);
+    _touches.remove(e.pointer);
+    final pinch = _pinch;
+    if (pinch != null && pinch.uses(e.pointer)) {
+      _endPinch(commit: e is PointerUpEvent);
+    }
+  }
+
+  void _endPinch({required bool commit}) {
+    final pinch = _pinch;
+    if (pinch == null) return;
+    _pinch = null;
+    if (commit && pinch.active) {
+      _setZoom(pinch.zoom, from: pinch.startFocal, to: pinch.focal);
+    }
+    _preview.value = Matrix4.identity();
+    _pinching.value = false;
+  }
+
+  /// Ctrl + mouse wheel and trackpad pinch in desktop browsers.
+  void _pointerSignal(PointerSignalEvent e) {
+    if (e is! PointerScaleEvent) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (event) {
+      final scale = (event as PointerScaleEvent).scale;
+      _setZoom(_zoom * scale, from: event.localPosition);
+    });
+  }
+
+  // ---- Tools ----
+
+  /// Shows [color] while you choose it; saved when the picker closes.
+  void _previewColor(int color) {
+    setState(() {
+      _color = color;
+      _tool = Tool.pen;
+    });
+  }
+
+  /// Saves the chosen color and moves it to the front of "Recent".
+  void _commitColor() {
+    _store.setSetting('penColor', _color);
+    setState(() {
+      _colorHistory
+        ..remove(_color)
+        ..insert(0, _color);
+      if (_colorHistory.length > _historySize) {
+        _colorHistory.removeRange(_historySize, _colorHistory.length);
+      }
+    });
+    _store.setSetting('colorHistory', _colorHistory.join(','));
+  }
+
+  void _changeWidth(double width) {
+    setState(() {
+      _width = width;
+      _tool = Tool.pen;
+    });
+  }
+
+  void _toggleFingerDraws() {
+    setState(() => _fingerDraws = !_fingerDraws);
+    _store.setSetting('fingerDraws', _fingerDraws);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            _fingerDraws
+                ? 'Fingers now draw. Use the scroll bars to move around.'
+                : 'Fingers now scroll. Draw with Apple Pencil.',
+          ),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isPen = _tool == Tool.pen;
+    final settings = ToolSettings(
+      tool: _tool,
+      color: _color,
+      width: _width,
+      fingerDraws: _fingerDraws,
+      eraserRadius: 14 / _zoom,
+    );
+    return Scaffold(
+      backgroundColor: const Color(0xFFE9EAEE),
+      appBar: AppBar(
+        toolbarHeight: 52,
+        titleSpacing: 0,
+        title: Text(_notebook.name, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            tooltip: 'Pen',
+            isSelected: isPen,
+            onPressed: () => setState(() => _tool = Tool.pen),
+            icon: const Icon(Icons.edit),
+            style: _selectedStyle(scheme),
+          ),
+          IconButton(
+            tooltip: 'Eraser',
+            isSelected: !isPen,
+            onPressed: () => setState(() => _tool = Tool.eraser),
+            icon: const _EraserIcon(),
+            style: _selectedStyle(scheme),
+          ),
+          _ColorPicker(
+            color: _color,
+            history: _colorHistory,
+            onColor: _previewColor,
+            onDone: _commitColor,
+          ),
+          _WidthPicker(
+            width: _width,
+            color: _color,
+            pageScale: _pageWidth(_zoom) / kPageWidth,
+            onChanged: _changeWidth,
+            onChangeEnd: (w) => _store.setSetting('penWidth', w),
+          ),
+          const _Divider(),
+          IconButton(
+            tooltip: _fingerDraws
+                ? 'Fingers draw (tap to scroll with fingers instead)'
+                : 'Fingers scroll (tap to draw with fingers)',
+            isSelected: _fingerDraws,
+            onPressed: _toggleFingerDraws,
+            icon: const Icon(Icons.touch_app),
+            style: _selectedStyle(scheme),
+          ),
+          const _Divider(),
+          IconButton(
+            tooltip: 'Zoom out',
+            onPressed: _zoom > minZoom ? () => _zoomStep(-1) : null,
+            icon: const Icon(Icons.zoom_out),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(52, 40),
+              padding: EdgeInsets.zero,
+            ),
+            onPressed: _zoom != 1 ? () => _setZoom(1) : null,
+            child: Text('${(_zoom * 100).round()}%'),
+          ),
+          IconButton(
+            tooltip: 'Zoom in',
+            onPressed: _zoom < maxZoom ? () => _zoomStep(1) : null,
+            icon: const Icon(Icons.zoom_in),
+          ),
+          const _Divider(),
+          IconButton(
+            tooltip: 'Undo',
+            onPressed: _history.canUndo ? _undo : null,
+            icon: const Icon(Icons.undo),
+          ),
+          IconButton(
+            tooltip: 'Redo',
+            onPressed: _history.canRedo ? _redo : null,
+            icon: const Icon(Icons.redo),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          _viewport = constraints.biggest;
+          return Listener(
+            onPointerDown: _pointerDown,
+            onPointerMove: _pointerMove,
+            onPointerUp: _pointerUp,
+            onPointerCancel: _pointerUp,
+            onPointerSignal: _pointerSignal,
+            child: ClipRect(child: _scrollArea(settings)),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _scrollArea(ToolSettings settings) {
+    final pageWidth = _pageWidth(_zoom);
+    return ListenableBuilder(
+      listenable: Listenable.merge([_penDown, _pinching]),
+      builder: (context, _) {
+        // While the pencil is down, a resting palm can't scroll; during a
+        // pinch the pinch moves the view instead.
+        final locked = _penDown.value || _pinching.value;
+        const never = NeverScrollableScrollPhysics();
+        final thickness = _fingerDraws ? 14.0 : null;
+        return ScrollConfiguration(
+          behavior: _NotebookScrollBehavior(fingerDraws: _fingerDraws),
+          // The page strip sits inside the vertical scroll view, so its
+          // notifications arrive one level deep.
+          child: Scrollbar(
+            controller: _vScroll,
+            interactive: true,
+            thickness: thickness,
+            notificationPredicate: (n) =>
+                n.depth == 0 && n.metrics.axis == Axis.vertical,
+            child: Scrollbar(
+              controller: _hScroll,
+              interactive: true,
+              thickness: thickness,
+              notificationPredicate: (n) =>
+                  n.depth == 1 && n.metrics.axis == Axis.horizontal,
+              child: ValueListenableBuilder<Matrix4>(
+                valueListenable: _preview,
+                builder: (context, matrix, child) =>
+                    Transform(transform: matrix, child: child),
+                child: SingleChildScrollView(
+                  controller: _vScroll,
+                  physics: locked ? never : null,
+                  child: SizedBox(
+                    height: _stripHeight(pageWidth),
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onStripScroll,
+                      child: ListView.builder(
+                        controller: _hScroll,
+                        scrollDirection: Axis.horizontal,
+                        physics: locked ? never : _PageSnapPhysics(_flipTarget),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: _endPad(pageWidth),
+                        ),
+                        itemCount: _stripItems,
+                        // Exact sizes, so the strip's length is known even
+                        // for pages that aren't built yet (zoom relies on it).
+                        itemExtentBuilder: (i, _) => _itemExtent(pageWidth),
+                        itemBuilder: (context, i) {
+                          if (i == _pages.length) return _blankItem(pageWidth);
+                          return _pageItem(i, settings, pageWidth);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// The faded blank page after the last page.
+  Widget _blankItem(double pageWidth) {
+    return SizedBox(
+      key: const ValueKey('next-blank'),
+      width: _itemExtent(pageWidth),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(_sideGap, _pageTop, _sideGap, 0),
+        child: Opacity(
+          opacity: 0.55,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Material(
+                elevation: 1,
+                child: SizedBox(
+                  width: pageWidth,
+                  height: _paperHeight(pageWidth),
+                  child: CustomPaint(
+                    painter: _BlankPaperPainter(_notebook.paper),
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: _labelHeight,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      'New page',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pageItem(int i, ToolSettings settings, double pageWidth) {
+    final model = _pages[i];
+    return SizedBox(
+      key: ValueKey(model.page.id),
+      width: _itemExtent(pageWidth),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(_sideGap, _pageTop, _sideGap, 0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              elevation: 2,
+              child: SizedBox(
+                width: pageWidth,
+                height: _paperHeight(pageWidth),
+                child: PageCanvas(
+                  model: model,
+                  paper: _notebook.paper,
+                  settings: settings,
+                  penDown: _penDown,
+                  pinching: _pinching,
+                  onAction: _onAction,
+                ),
+              ),
+            ),
+            SizedBox(
+              height: _labelHeight,
+              child: Row(
+                children: [
+                  const SizedBox(width: 4),
+                  Text(
+                    'Page ${i + 1} of ${_pages.length}',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  const Spacer(),
+                  PopupMenuButton<String>(
+                    tooltip: 'Page options',
+                    onSelected: (choice) {
+                      switch (choice) {
+                        case 'insert':
+                          _insertPage(i + 1);
+                        case 'clear':
+                          _clearPage(model);
+                        case 'delete':
+                          _deletePage(model, i + 1);
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      PopupMenuItem(
+                        value: 'insert',
+                        // Same rule as swiping: only after a written page.
+                        enabled: _canAddAfter(i),
+                        child: const Text('Insert page after'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'clear',
+                        child: Text('Clear page'),
+                      ),
+                      PopupMenuItem(
+                        value: 'delete',
+                        enabled: _pages.length > 1,
+                        child: const Text('Delete page'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+ButtonStyle _selectedStyle(ColorScheme scheme) => ButtonStyle(
+  backgroundColor: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.selected)
+        ? scheme.secondaryContainer
+        : null,
+  ),
+);
+
+/// Turns the page on a quick swipe; [flipTarget] decides where to land
+/// (null = no flip, just the usual coasting and edge bounce). It is read on
+/// each fling, so it follows the zoom without replacing the scroll position.
+class _PageSnapPhysics extends ScrollPhysics {
+  const _PageSnapPhysics(this.flipTarget, {super.parent});
+
+  final double? Function(double pixels, double velocity) flipTarget;
+
+  @override
+  _PageSnapPhysics applyTo(ScrollPhysics? ancestor) =>
+      _PageSnapPhysics(flipTarget, parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    final raw = position.outOfRange
+        ? null
+        : flipTarget(position.pixels, velocity);
+    if (raw == null) {
+      return super.createBallisticSimulation(position, velocity);
+    }
+    final target = raw.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    final tolerance = toleranceFor(position);
+    if ((target - position.pixels).abs() < tolerance.distance) return null;
+    return ScrollSpringSimulation(
+      spring,
+      position.pixels,
+      target,
+      velocity,
+      tolerance: tolerance,
+    );
+  }
+
+  @override
+  bool get allowImplicitScrolling => false;
+}
+
+/// A scroll controller whose starting offset is computed when it attaches,
+/// after the window size is known.
+class _StartOffsetController extends ScrollController {
+  _StartOffsetController(this._start);
+
+  final double Function() _start;
+
+  @override
+  double get initialScrollOffset => _start();
+}
+
+/// Empty paper for the blank page after the last page.
+class _BlankPaperPainter extends CustomPainter {
+  _BlankPaperPainter(this.paper);
+
+  final PaperStyle paper;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.scale(size.width / kPageWidth);
+    paintPaper(canvas, paper);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_BlankPaperPainter old) => old.paper != paper;
+}
+
+/// Two fingers on the notebook. It takes effect once they move past
+/// [_pinchSlop], so two resting fingers (or a palm) don't nudge the view.
+class _Pinch {
+  _Pinch(this.a, this.b, Offset pa, Offset pb)
+    : startFocal = (pa + pb) / 2,
+      startSpan = math.max((pa - pb).distance, 1.0),
+      focal = (pa + pb) / 2;
+
+  final int a, b;
+  bool active = false;
+  Offset startFocal;
+  double startSpan;
+  Offset focal;
+  double zoom = 1;
+
+  bool uses(int pointer) => pointer == a || pointer == b;
+}
+
+/// Lets fingers (and trackpads) drag-scroll, but never Apple Pencil or the
+/// mouse, which draw instead. When fingers draw, they don't scroll either.
+class _NotebookScrollBehavior extends MaterialScrollBehavior {
+  const _NotebookScrollBehavior({required this.fingerDraws});
+
+  final bool fingerDraws;
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+    PointerDeviceKind.trackpad,
+    if (!fingerDraws) PointerDeviceKind.touch,
+  };
+}
+
+class _Divider extends StatelessWidget {
+  const _Divider();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 1,
+    height: 24,
+    margin: const EdgeInsets.symmetric(horizontal: 6),
+    color: Theme.of(context).dividerColor,
+  );
+}
+
+/// A button showing the pen color. It opens a color wheel (hue around the
+/// circle, more color toward the edge), a brightness bar and the recent
+/// colors.
+class _ColorPicker extends StatefulWidget {
+  const _ColorPicker({
+    required this.color,
+    required this.history,
+    required this.onColor,
+    required this.onDone,
+  });
+
+  final int color;
+  final List<int> history;
+
+  /// Called as the color changes, while you drag.
+  final ValueChanged<int> onColor;
+
+  /// Called when the picker closes, to save the color.
+  final VoidCallback onDone;
+
+  @override
+  State<_ColorPicker> createState() => _ColorPickerState();
+}
+
+class _ColorPickerState extends State<_ColorPicker> {
+  static const double _wheelSize = 220;
+
+  final _menu = MenuController();
+
+  // Kept as HSV so hue and saturation survive dark colors: black has no hue
+  // of its own, and converting back from it would lose your place.
+  late HSVColor _hsv = HSVColor.fromColor(Color(widget.color));
+  late int _sent = widget.color;
+
+  @override
+  void didUpdateWidget(_ColorPicker old) {
+    super.didUpdateWidget(old);
+    if (widget.color != _sent) {
+      _hsv = HSVColor.fromColor(Color(widget.color));
+      _sent = widget.color;
+    }
+  }
+
+  void _set(HSVColor hsv) {
+    setState(() => _hsv = hsv);
+    _sent = hsv.toColor().toARGB32();
+    widget.onColor(_sent);
+  }
+
+  void _pickFromWheel(Offset p) {
+    const r = _wheelSize / 2;
+    final d = p - const Offset(r, r);
+    final hue = (math.atan2(d.dy, d.dx) * 180 / math.pi + 360) % 360;
+    final sat = (d.distance / r).clamp(0.0, 1.0);
+    var hsv = _hsv.withHue(hue).withSaturation(sat);
+    // On a near-black color the wheel would seem to do nothing, so brighten.
+    if (hsv.value < 0.15) hsv = hsv.withValue(0.85);
+    _set(hsv);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = Color(widget.color);
+    return MenuAnchor(
+      controller: _menu,
+      alignmentOffset: const Offset(0, 4),
+      onClose: widget.onDone,
+      menuChildren: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+          child: SizedBox(
+            width: _wheelSize,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Raw pointer events, so dragging here never fights the
+                // menu's own scrolling.
+                Listener(
+                  onPointerDown: (e) => _pickFromWheel(e.localPosition),
+                  onPointerMove: (e) => _pickFromWheel(e.localPosition),
+                  child: CustomPaint(
+                    size: const Size.square(_wheelSize),
+                    painter: _WheelPainter(_hsv),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _BrightnessBar(
+                        hsv: _hsv,
+                        onChanged: (v) => _set(_hsv.withValue(v)),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: current,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.black12),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text('Recent', style: Theme.of(context).textTheme.labelMedium),
+                Wrap(
+                  children: [
+                    for (final c in widget.history)
+                      _Swatch(
+                        color: Color(c),
+                        selected: c == widget.color,
+                        onTap: () {
+                          setState(() => _hsv = HSVColor.fromColor(Color(c)));
+                          _sent = c;
+                          widget.onColor(c);
+                          _menu.close();
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+      builder: (context, controller, _) => IconButton(
+        tooltip: 'Pen color',
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+        icon: Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: current,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2),
+            boxShadow: [BoxShadow(color: current, spreadRadius: 1.5)],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The color wheel: hue around the circle, saturation from the white center
+/// out to the edge, all darkened to the chosen brightness.
+class _WheelPainter extends CustomPainter {
+  _WheelPainter(this.hsv);
+
+  final HSVColor hsv;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.width / 2;
+    final center = Offset(r, r);
+    final rect = Rect.fromCircle(center: center, radius: r);
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..shader = SweepGradient(
+          colors: [
+            for (var h = 0; h <= 360; h += 60)
+              HSVColor.fromAHSV(1, h % 360, 1, 1).toColor(),
+          ],
+        ).createShader(rect),
+    );
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Colors.white, Color(0x00FFFFFF)],
+        ).createShader(rect),
+    );
+    if (hsv.value < 1) {
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()..color = Colors.black.withValues(alpha: 1 - hsv.value),
+      );
+    }
+    final angle = hsv.hue * math.pi / 180;
+    final marker =
+        center + Offset(math.cos(angle), math.sin(angle)) * hsv.saturation * r;
+    canvas.drawCircle(marker, 10, Paint()..color = hsv.toColor());
+    canvas.drawCircle(
+      marker,
+      10,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = Colors.white,
+    );
+    canvas.drawCircle(
+      marker,
+      11.5,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = Colors.black38,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WheelPainter old) => old.hsv != hsv;
+}
+
+/// A bar from black to the full-brightness color; drag to set brightness.
+class _BrightnessBar extends StatelessWidget {
+  const _BrightnessBar({required this.hsv, required this.onChanged});
+
+  final HSVColor hsv;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        void update(Offset p) => onChanged((p.dx / width).clamp(0.0, 1.0));
+        return Listener(
+          onPointerDown: (e) => update(e.localPosition),
+          onPointerMove: (e) => update(e.localPosition),
+          child: CustomPaint(
+            size: Size(width, 28),
+            painter: _BrightnessPainter(hsv),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _BrightnessPainter extends CustomPainter {
+  _BrightnessPainter(this.hsv);
+
+  final HSVColor hsv;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bar = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 6, size.width, size.height - 12),
+      const Radius.circular(8),
+    );
+    canvas.drawRRect(
+      bar,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [Colors.black, hsv.withValue(1).toColor()],
+        ).createShader(bar.outerRect),
+    );
+    final x = hsv.value * size.width;
+    final knob = Offset(x.clamp(8.0, size.width - 8), size.height / 2);
+    canvas.drawCircle(knob, 10, Paint()..color = hsv.toColor());
+    canvas.drawCircle(
+      knob,
+      10,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = Colors.white,
+    );
+    canvas.drawCircle(
+      knob,
+      11.5,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = Colors.black38,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_BrightnessPainter old) => old.hsv != hsv;
+}
+
+class _Swatch extends StatelessWidget {
+  const _Swatch({
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkResponse(
+      onTap: onTap,
+      radius: 22,
+      child: Container(
+        width: 44,
+        height: 44,
+        alignment: Alignment.center,
+        child: Container(
+          width: selected ? 30 : 28,
+          height: selected ? 30 : 28,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: selected ? Border.all(color: Colors.white, width: 3) : null,
+            boxShadow: selected
+                ? [BoxShadow(color: color, spreadRadius: 1.5)]
+                : null,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A button showing the line width; it opens a slider with a preview.
+class _WidthPicker extends StatefulWidget {
+  const _WidthPicker({
+    required this.width,
+    required this.color,
+    required this.pageScale,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final double width;
+  final int color;
+
+  /// Screen pixels per page unit, so the preview matches the page.
+  final double pageScale;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onChangeEnd;
+
+  @override
+  State<_WidthPicker> createState() => _WidthPickerState();
+}
+
+class _WidthPickerState extends State<_WidthPicker> {
+  final _menu = MenuController();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Color(widget.color);
+    return MenuAnchor(
+      controller: _menu,
+      alignmentOffset: const Offset(0, 4),
+      menuChildren: [
+        SizedBox(
+          width: 280,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 48,
+                  child: CustomPaint(
+                    painter: _WidthPreviewPainter(
+                      widget.width,
+                      widget.color,
+                      widget.pageScale,
+                    ),
+                  ),
+                ),
+                Slider(
+                  value: widget.width,
+                  min: minPenWidth,
+                  max: maxPenWidth,
+                  label: widget.width.toStringAsFixed(1),
+                  onChanged: widget.onChanged,
+                  onChangeEnd: widget.onChangeEnd,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+      builder: (context, controller, _) => IconButton(
+        tooltip: 'Line width',
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+        icon: SizedBox(
+          width: 24,
+          height: 24,
+          child: Center(
+            child: Container(
+              width: 22,
+              height: (widget.width * 0.8 + 1).clamp(1.5, 10.0),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(5),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A sample squiggle at the chosen width, drawn like a real stroke.
+class _WidthPreviewPainter extends CustomPainter {
+  _WidthPreviewPainter(this.width, this.color, this.scale);
+
+  final double width;
+  final int color;
+  final double scale;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = Stroke(color: color, width: width);
+    final w = size.width / scale, h = size.height / scale;
+    const n = 60;
+    for (var i = 0; i <= n; i++) {
+      final t = i / n;
+      stroke.add(
+        w * (0.08 + 0.84 * t),
+        h / 2 + math.sin(t * math.pi * 2) * h * 0.22,
+        0.5,
+      );
+    }
+    canvas.save();
+    canvas.scale(scale);
+    paintStroke(canvas, stroke);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_WidthPreviewPainter old) =>
+      old.width != width || old.color != color || old.scale != scale;
+}
+
+/// Material icons have no eraser, so draw a simple one.
+class _EraserIcon extends StatelessWidget {
+  const _EraserIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = IconTheme.of(context).color ?? Colors.black;
+    return SizedBox.square(
+      dimension: 24,
+      child: CustomPaint(painter: _EraserPainter(color)),
+    );
+  }
+}
+
+class _EraserPainter extends CustomPainter {
+  _EraserPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(-0.7);
+    final body = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(-10, -5, 20, 10),
+      const Radius.circular(2.5),
+    );
+    canvas.drawRRect(
+      body,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = color,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndCorners(
+        const Rect.fromLTWH(-10, -5, 8, 10),
+        topLeft: const Radius.circular(2.5),
+        bottomLeft: const Radius.circular(2.5),
+      ),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_EraserPainter old) => old.color != color;
+}

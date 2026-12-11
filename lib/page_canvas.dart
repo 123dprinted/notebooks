@@ -1,0 +1,324 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'editing.dart';
+import 'models.dart';
+import 'painting.dart';
+
+enum Tool { pen, eraser }
+
+/// The current tool choice, passed down to every page.
+class ToolSettings {
+  const ToolSettings({
+    required this.tool,
+    required this.color,
+    required this.width,
+    required this.fingerDraws,
+    this.eraserRadius = 14,
+  });
+
+  final Tool tool;
+  final int color;
+  final double width;
+  final bool fingerDraws;
+
+  /// In page units. The notebook shrinks it when zoomed in, so the eraser
+  /// stays the same size on screen.
+  final double eraserRadius;
+}
+
+/// A page plus a way to tell painters it changed.
+class PageModel extends ChangeNotifier {
+  PageModel(this.page);
+  final NotebookPage page;
+  void changed() => notifyListeners();
+}
+
+/// One sheet of paper you can draw on. Apple Pencil (and mouse) always
+/// draw; fingers draw only when [ToolSettings.fingerDraws] is on, and
+/// otherwise scroll the notebook.
+class PageCanvas extends StatefulWidget {
+  const PageCanvas({
+    super.key,
+    required this.model,
+    required this.paper,
+    required this.settings,
+    required this.penDown,
+    required this.pinching,
+    required this.onAction,
+  });
+
+  final PageModel model;
+  final PaperStyle paper;
+  final ToolSettings settings;
+  final ValueNotifier<bool> penDown;
+
+  /// True while two fingers are on the notebook (pinch zoom). Finger
+  /// drawing stops then, so a pinch doesn't leave a stray line.
+  final ValueListenable<bool> pinching;
+  final void Function(PageModel model, EditAction action) onAction;
+
+  @override
+  State<PageCanvas> createState() => _PageCanvasState();
+}
+
+class _PageCanvasState extends State<PageCanvas> {
+  final _live = _LiveLayer();
+  int? _pointer;
+  PointerDeviceKind? _pointerKind;
+  Tool? _activeTool;
+  double _scale = 1;
+  Offset? _lastErase;
+  List<(int, Stroke)> _erased = [];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.pinching.addListener(_onPinching);
+  }
+
+  @override
+  void didUpdateWidget(PageCanvas old) {
+    super.didUpdateWidget(old);
+    if (old.pinching != widget.pinching) {
+      old.pinching.removeListener(_onPinching);
+      widget.pinching.addListener(_onPinching);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.pinching.removeListener(_onPinching);
+    _live.dispose();
+    super.dispose();
+  }
+
+  void _onPinching() {
+    final pointer = _pointer;
+    if (widget.pinching.value &&
+        pointer != null &&
+        _pointerKind == PointerDeviceKind.touch) {
+      _finish(pointer, cancelled: true);
+    }
+  }
+
+  bool _accepts(PointerEvent e) => switch (e.kind) {
+    PointerDeviceKind.stylus ||
+    PointerDeviceKind.invertedStylus ||
+    PointerDeviceKind.mouse => true,
+    PointerDeviceKind.touch =>
+      widget.settings.fingerDraws && !widget.pinching.value,
+    _ => false,
+  };
+
+  double _pressure(PointerEvent e) {
+    if (e.kind != PointerDeviceKind.stylus &&
+        e.kind != PointerDeviceKind.invertedStylus) {
+      return 0.5;
+    }
+    final range = e.pressureMax - e.pressureMin;
+    if (range <= 0) return 0.5;
+    final p = (e.pressure - e.pressureMin) / range;
+    if (p <= 0) return 0.5; // Device reports no pressure.
+    return p.clamp(0.05, 1.0);
+  }
+
+  Offset _toPage(Offset local) => local / _scale;
+
+  static bool _isPen(PointerDeviceKind? kind) =>
+      kind == PointerDeviceKind.stylus ||
+      kind == PointerDeviceKind.invertedStylus ||
+      kind == PointerDeviceKind.mouse;
+
+  void _down(PointerDownEvent e) {
+    if (!_accepts(e)) return;
+    if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) {
+      return;
+    }
+    final current = _pointer;
+    if (current != null) {
+      // Fingers never interrupt a stroke.
+      if (!_isPen(e.kind)) return;
+      // There is only one pencil, so a new pencil touch means the end of the
+      // last stroke hasn't arrived yet (Safari can deliver it late when you
+      // write fast). Keep that stroke and start this one. A pencil also
+      // replaces a stroke a finger had started.
+      _finish(current, cancelled: !_isPen(_pointerKind));
+    }
+    _pointer = e.pointer;
+    _pointerKind = e.kind;
+    widget.penDown.value = true;
+    final pos = _toPage(e.localPosition);
+    final eraser =
+        widget.settings.tool == Tool.eraser ||
+        e.kind == PointerDeviceKind.invertedStylus;
+    _activeTool = eraser ? Tool.eraser : Tool.pen;
+    if (eraser) {
+      _erased = [];
+      _lastErase = pos;
+      _eraseTo(pos);
+    } else {
+      _live.stroke = Stroke(
+        color: widget.settings.color,
+        width: widget.settings.width,
+      )..add(pos.dx, pos.dy, _pressure(e));
+      _live.update();
+    }
+  }
+
+  void _move(PointerMoveEvent e) {
+    if (e.pointer != _pointer) return;
+    final pos = _toPage(e.localPosition);
+    if (_activeTool == Tool.eraser) {
+      _eraseTo(pos);
+      return;
+    }
+    final stroke = _live.stroke;
+    if (stroke == null) return;
+    final last = stroke.pointAt(stroke.length - 1);
+    if ((pos - last).distance < 0.6) return;
+    stroke.add(pos.dx, pos.dy, _pressure(e));
+    _live.update();
+  }
+
+  void _eraseTo(Offset pos) {
+    final radius = widget.settings.eraserRadius;
+    final removed = eraseAlong(
+      widget.model.page,
+      _lastErase ?? pos,
+      pos,
+      radius,
+    );
+    _lastErase = pos;
+    _live.eraser = pos;
+    _live.eraserRadius = radius;
+    _live.update();
+    if (removed.isNotEmpty) {
+      _erased.addAll(removed);
+      widget.model.changed();
+    }
+  }
+
+  void _finish(int pointer, {required bool cancelled}) {
+    if (pointer != _pointer) return;
+    _pointer = null;
+    _pointerKind = null;
+    widget.penDown.value = false;
+    if (_activeTool == Tool.eraser) {
+      if (_erased.isNotEmpty) {
+        widget.onAction(
+          widget.model,
+          EditAction.erase(widget.model.page.id, _erased),
+        );
+      }
+      _erased = [];
+      _lastErase = null;
+      _live.eraser = null;
+    } else {
+      final stroke = _live.stroke;
+      _live.stroke = null;
+      if (stroke != null && !cancelled) {
+        widget.model.page.strokes.add(stroke);
+        widget.model.changed();
+        widget.onAction(
+          widget.model,
+          EditAction.add(widget.model.page.id, stroke),
+        );
+      }
+    }
+    _activeTool = null;
+    _live.update();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _scale = constraints.maxWidth / kPageWidth;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _down,
+          onPointerMove: _move,
+          onPointerUp: (e) => _finish(e.pointer, cancelled: false),
+          onPointerCancel: (e) => _finish(e.pointer, cancelled: true),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RepaintBoundary(
+                child: CustomPaint(
+                  painter: _PagePainter(widget.model, widget.paper),
+                ),
+              ),
+              RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// What is being drawn right now, before it is added to the page.
+class _LiveLayer extends ChangeNotifier {
+  Stroke? stroke;
+  Offset? eraser;
+  double eraserRadius = 14;
+  void update() => notifyListeners();
+}
+
+class _PagePainter extends CustomPainter {
+  _PagePainter(this.model, this.paper) : super(repaint: model);
+
+  final PageModel model;
+  final PaperStyle paper;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / kPageWidth;
+    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.scale(scale);
+    paintPaper(canvas, paper);
+    for (final stroke in model.page.strokes) {
+      paintStroke(canvas, stroke);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PagePainter old) =>
+      old.model != model || old.paper != paper;
+}
+
+class _LivePainter extends CustomPainter {
+  _LivePainter(this.live) : super(repaint: live);
+
+  final _LiveLayer live;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / kPageWidth;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.scale(scale);
+    final stroke = live.stroke;
+    if (stroke != null) paintStroke(canvas, stroke);
+    final eraser = live.eraser;
+    if (eraser != null) {
+      canvas.drawCircle(
+        eraser,
+        live.eraserRadius,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5 / scale
+          ..color = const Color(0x99606060),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_LivePainter old) => old.live != live;
+}

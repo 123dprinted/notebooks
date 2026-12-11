@@ -1,0 +1,83 @@
+import 'dart:async';
+import 'dart:js_interop';
+
+import 'package:web/web.dart' as web;
+
+/// Saves [text] as a file. On iPad this opens the share sheet, where
+/// "Save to Files" puts it in iCloud Drive or on the iPad. Elsewhere it
+/// falls back to a normal browser download.
+///
+/// Call it straight from a button press: Safari only allows sharing in
+/// response to a tap.
+Future<void> saveTextFile(String filename, String text) async {
+  const type = 'application/json';
+  try {
+    final file = web.File(
+      [text.toJS].toJS,
+      filename,
+      web.FilePropertyBag(type: type),
+    );
+    final data = web.ShareData(files: [file].toJS);
+    if (web.window.navigator.canShare(data)) {
+      await web.window.navigator.share(data).toDart;
+      return;
+    }
+  } catch (e) {
+    // The user closed the share sheet: nothing more to do.
+    if (e.toString().contains('AbortError')) return;
+    // Sharing files is unsupported here: download instead.
+  }
+
+  final blob = web.Blob([text.toJS].toJS, web.BlobPropertyBag(type: type));
+  final url = web.URL.createObjectURL(blob);
+  final anchor = web.HTMLAnchorElement()
+    ..href = url
+    ..download = filename;
+  web.document.body!.append(anchor);
+  anchor.click();
+  anchor.remove();
+  Timer(const Duration(seconds: 30), () => web.URL.revokeObjectURL(url));
+}
+
+/// Lets the user choose a text file and returns its contents, or null if
+/// they cancel.
+Future<String?> pickTextFile() {
+  final completer = Completer<String?>();
+  final input = web.HTMLInputElement()
+    ..type = 'file'
+    ..accept = '.json,application/json';
+
+  input.onchange = (web.Event _) {
+    final file = input.files?.item(0);
+    if (file == null) {
+      if (!completer.isCompleted) completer.complete(null);
+      return;
+    }
+    file.text().toDart.then(
+      (value) {
+        if (!completer.isCompleted) completer.complete(value.toDart);
+      },
+      onError: (Object e) {
+        if (!completer.isCompleted) completer.completeError(e);
+      },
+    );
+  }.toJS;
+  input.addEventListener(
+    'cancel',
+    (web.Event _) {
+      if (!completer.isCompleted) completer.complete(null);
+    }.toJS,
+  );
+
+  input.click();
+  return completer.future;
+}
+
+/// Asks the browser not to clear this site's saved data when space is low.
+void requestPersistentStorage() {
+  try {
+    web.window.navigator.storage.persist().toDart.ignore();
+  } catch (_) {
+    // Not supported: nothing to do.
+  }
+}
