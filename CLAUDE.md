@@ -49,7 +49,15 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   new page width and sets offsets with `correctPixels`, using fixed sizes (`_edgePad`,
   `_sideGap`, `_labelHeight`; `itemExtentBuilder` gives every item the same extent). Keep those in
   sync with the layout.
-- `lib/home_screen.dart`: notebook shelf, create/edit dialog, backup dialog.
+- `lib/home_screen.dart`: notebook shelf, create/edit dialog, backup dialog, the palette
+  menu that picks the look.
+- `lib/app_theme.dart`: the two looks, `UiStyle.classic` (Material, the original) and
+  `UiStyle.terminal` (added 2026-12-11: Discord-like dark grays, green accent, bundled
+  monospace font `AdwaitaMono` from `assets/fonts`, square corners). Setting `uiStyle`; also
+  copied to `localStorage['classNotesUi']` (`rememberUiStyle`) so the loading screen in
+  `web/index.html` matches. Look-specific layout goes through `Look.of(context)` (terminal
+  shelf uses `_NotebookRow` cards, `desk` is the color behind pages). To remove the Terminal
+  look: drop it from the enum and `buildTheme`, plus the `Look.of(context).terminal` checks.
 - `lib/web_files.dart`: saving the backup file (Web Share API, falling back to a download), the
   file picker, and `navigator.storage.persist()`.
 - `web/sw.js`: custom offline service worker (network first with a 3 s timeout, else cache).
@@ -104,7 +112,8 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
 2. Self-hosted on the user's own server over Tailscale (deployed and working 2026-12-11; host
    details are in Claude's local project memory, not in this public repo). Built with
    `tool/bundle.sh arm64`, run by a systemd user service with linger, shared with HTTPS by
-   `tailscale serve --bg 8780`. Update: rebuild, `scp -r dist/class-notes <server>:~/`, then
+   `tailscale serve --bg 8780`. Update: rebuild, `rsync -a --delete dist/class-notes/
+   <server>:~/class-notes/` (scp fails: the running executable can't be overwritten), then
    `systemctl --user restart class-notes`. Ask before running anything on the server.
 3. Added 2026-12-11 and tested in desktop Chrome (with synthetic touch events for swipe and
    pinch): zoom, horizontal page swiping, the one-row toolbar. Not yet tested on the iPad.

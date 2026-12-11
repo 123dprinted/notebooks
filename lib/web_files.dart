@@ -81,3 +81,14 @@ void requestPersistentStorage() {
     // Not supported: nothing to do.
   }
 }
+
+/// Remembers the chosen look in the browser, so the loading screen in
+/// `web/index.html` can match it before the app has started.
+void rememberUiStyle(String name) {
+  try {
+    web.window.localStorage.setItem('classNotesUi', name);
+  } catch (_) {
+    // Storage unavailable (e.g. private browsing): the loading screen
+    // just uses the classic look.
+  }
+}

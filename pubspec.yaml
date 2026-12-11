@@ -91,3 +91,12 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+  # Monospace font for the "Terminal" look (SIL Open Font License, see
+  # assets/fonts/AdwaitaMono-LICENSE.txt). Bundled so it works offline.
+  fonts:
+    - family: AdwaitaMono
+      fonts:
+        - asset: assets/fonts/AdwaitaMono-Regular.ttf
+        - asset: assets/fonts/AdwaitaMono-Bold.ttf
+          weight: 700

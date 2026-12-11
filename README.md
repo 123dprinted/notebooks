@@ -18,6 +18,7 @@ Screen) and works offline.
 - Palm rejection: while the Pencil is down, a resting hand can't scroll or zoom
 - Notes are saved on the device (IndexedDB); backup export and import as a file
 - Optional sync through your own server (below): notes on every device, still works offline
+- Two looks, switched from the palette button: Classic, and a dark Terminal look
 
 ## Build and run
 
@@ -62,5 +63,7 @@ and the share sheet) and limits access to your own devices.
    copy of the app (at another address) don't move by themselves: export a backup there and
    import it here, and sync uploads it.
 
-To update, run steps 1 and 2 again and restart `run.sh`; the data folder is kept. Back up
+To update, build again, copy with `rsync -a --delete dist/class-notes/ server:~/class-notes/`
+(plain `scp` fails while the server is running, because it can't overwrite the running program),
+then restart `run.sh`; the data folder is kept. Back up
 `~/class-notes-data` like any other folder.

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_theme.dart';
 import 'editing.dart';
 import 'models.dart';
 import 'page_canvas.dart';
@@ -649,7 +650,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       eraserRadius: 14 / _zoom,
     );
     return Scaffold(
-      backgroundColor: const Color(0xFFE9EAEE),
+      backgroundColor: Look.of(context).desk,
       appBar: AppBar(
         toolbarHeight: 52,
         titleSpacing: 0,
@@ -1353,7 +1354,13 @@ class _Swatch extends StatelessWidget {
           decoration: BoxDecoration(
             color: color,
             shape: BoxShape.circle,
-            border: selected ? Border.all(color: Colors.white, width: 3) : null,
+            border: selected
+                ? Border.all(color: Colors.white, width: 3)
+                // A faint ring keeps dark colors visible on a dark menu.
+                : Border.all(
+                    color: Theme.of(context).colorScheme.outline,
+                    width: 1,
+                  ),
             boxShadow: selected
                 ? [BoxShadow(color: color, spreadRadius: 1.5)]
                 : null,

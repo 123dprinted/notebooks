@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_theme.dart';
 import 'models.dart';
 import 'notebook_screen.dart';
 import 'painting.dart';
@@ -21,10 +22,11 @@ const coverColors = <int>[
 ];
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.store, this.sync});
+  const HomeScreen({super.key, required this.store, this.sync, this.uiStyle});
 
   final NoteStore store;
   final SyncService? sync;
+  final ValueNotifier<UiStyle>? uiStyle;
 
   Future<void> _create(BuildContext context) async {
     final result = await showDialog<_NotebookDetails>(
@@ -105,11 +107,13 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final terminal = Look.of(context).terminal;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Notebooks'),
+        title: Text(terminal ? '~/notebooks' : 'Notebooks'),
         actions: [
           if (sync case final sync?) _SyncIndicator(sync: sync),
+          if (uiStyle case final uiStyle?) _LookMenu(uiStyle: uiStyle),
           TextButton.icon(
             onPressed: () => _showBackup(context),
             icon: const Icon(Icons.backup),
@@ -150,15 +154,30 @@ class HomeScreen extends StatelessWidget {
           }
           return GridView.builder(
             padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 220,
-              childAspectRatio: 0.72,
-              crossAxisSpacing: 24,
-              mainAxisSpacing: 24,
-            ),
+            gridDelegate: terminal
+                ? const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 360,
+                    mainAxisExtent: 104,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                  )
+                : const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 220,
+                    childAspectRatio: 0.72,
+                    crossAxisSpacing: 24,
+                    mainAxisSpacing: 24,
+                  ),
             itemCount: notebooks.length,
             itemBuilder: (context, i) {
               final nb = notebooks[i];
+              if (terminal) {
+                return _NotebookRow(
+                  notebook: nb,
+                  onOpen: () => _open(context, nb),
+                  onEdit: () => _edit(context, nb),
+                  onDelete: () => _delete(context, nb),
+                );
+              }
               return _NotebookCover(
                 notebook: nb,
                 onOpen: () => _open(context, nb),
@@ -169,6 +188,31 @@ class HomeScreen extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// Switches between the app's looks (see `app_theme.dart`).
+class _LookMenu extends StatelessWidget {
+  const _LookMenu({required this.uiStyle});
+
+  final ValueNotifier<UiStyle> uiStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<UiStyle>(
+      tooltip: 'Look',
+      icon: const Icon(Icons.palette_outlined),
+      initialValue: uiStyle.value,
+      onSelected: (style) => uiStyle.value = style,
+      itemBuilder: (_) => [
+        for (final style in UiStyle.values)
+          CheckedPopupMenuItem(
+            value: style,
+            checked: style == uiStyle.value,
+            child: Text(style.label),
+          ),
+      ],
     );
   }
 }
@@ -313,6 +357,98 @@ class _NotebookCover extends StatelessWidget {
       return '${diff.inDays} ${diff.inDays == 1 ? 'day' : 'days'} ago';
     }
     return '${then.month}/${then.day}/${then.year}';
+  }
+}
+
+/// A notebook in the Terminal look: a flat card with a colored edge, like
+/// an embed in Discord.
+class _NotebookRow extends StatelessWidget {
+  const _NotebookRow({
+    required this.notebook,
+    required this.onOpen,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final Notebook notebook;
+  final VoidCallback onOpen;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final pages = notebook.pageIds.length;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(4),
+        side: BorderSide(color: scheme.outline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpen,
+        onLongPress: onEdit,
+        hoverColor: scheme.onSurface.withValues(alpha: 0.04),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(width: 4, color: Color(notebook.color)),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: '> ',
+                            style: TextStyle(color: scheme.primary),
+                          ),
+                          TextSpan(text: notebook.name),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '$pages ${pages == 1 ? 'page' : 'pages'} · '
+                      '${notebook.paper.label.toLowerCase()}',
+                      style: muted,
+                    ),
+                    Text(
+                      'edited ${_NotebookCover._ago(notebook.updatedAt)}',
+                      style: muted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Notebook options',
+              iconColor: scheme.onSurfaceVariant,
+              onSelected: (choice) => choice == 'edit' ? onEdit() : onDelete(),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'edit',
+                  child: Text('Rename / change paper'),
+                ),
+                PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

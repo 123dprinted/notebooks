@@ -46,6 +46,16 @@
   <title>Class Notes</title>
   <style>html, body { background: #3F51B5; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }</style>
   <link rel="manifest" href="manifest.json">
+  <script>
+    // Match the loading screen to the look chosen in the app (saved by
+    // rememberUiStyle in lib/web_files.dart).
+    try {
+      if (localStorage.getItem('classNotesUi') === 'terminal') {
+        document.documentElement.classList.add('terminal');
+        document.querySelector('meta[name="theme-color"]').content = '#2B2D31';
+      }
+    } catch (_) {}
+  </script>
   <style>
     /* Loading screen, shown until Flutter draws its first frame. */
     #splash {
@@ -62,21 +72,36 @@
     }
     #splash .ink {
       fill: none; stroke: #1F5FBF; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round;
-      stroke-dasharray: 1; stroke-dashoffset: 1;
-      animation: write 2.4s ease-in-out infinite;
+      stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0;
+      animation: write 2.4s ease-in-out infinite both;
     }
     #splash .ink.l2 { animation-delay: 0.35s; }
     #splash .ink.l3 { animation-delay: 0.7s; }
     @keyframes write {
-      0% { stroke-dashoffset: 1; opacity: 1; }
+      0% { stroke-dashoffset: 1; opacity: 0; }
+      3% { opacity: 1; }
       55% { stroke-dashoffset: 0; opacity: 1; }
       85% { stroke-dashoffset: 0; opacity: 1; }
       100% { stroke-dashoffset: 0; opacity: 0; }
     }
     #splash h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: 0.3px; }
     #splash p { margin: 0; font-size: 15px; opacity: 0.8; min-height: 1.2em; }
+    /* Terminal look */
+    html.terminal, html.terminal body, html.terminal #splash { background: #1E1F22; }
+    html.terminal #splash { color: #DBDEE1; font-family: ui-monospace, Menlo, "Adwaita Mono", monospace; }
+    html.terminal #splash .page { border-radius: 4px; box-shadow: 0 0 0 1px #3F4147; }
+    html.terminal #splash .ink { stroke: #3FB950; }
+    html.terminal #splash h1 { font-family: inherit; font-size: 22px; }
+    html.terminal #splash h1::before { content: "> "; color: #3FB950; }
+    html.terminal #splash h1::after {
+      content: ""; display: inline-block; width: 0.55em; height: 1em; margin-left: 4px;
+      vertical-align: -0.12em; background: #3FB950; animation: blink 1s steps(1) infinite;
+    }
+    html.terminal #splash p { color: #949BA4; opacity: 1; text-transform: lowercase; }
+    @keyframes blink { 50% { opacity: 0; } }
     @media (prefers-reduced-motion: reduce) {
-      #splash .ink { animation: none; stroke-dashoffset: 0; }
+      html.terminal #splash h1::after { animation: none; }
+      #splash .ink { animation: none; stroke-dashoffset: 0; opacity: 1; }
     }
   </style>
 </head>
