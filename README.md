@@ -4,6 +4,10 @@ A handwritten notebook app for iPad and Apple Pencil, one notebook per class, bu
 for the web. It installs on the iPad as a home-screen web app (Safari → Share → Add to Home
 Screen) and works offline.
 
+> **Disclaimer:** this project was made entirely by AI. All of its code and documentation were
+> written by Claude (Anthropic's AI model) through Claude Code, directed by the repository owner.
+> It has not been reviewed line by line by a human developer, so use it at your own risk.
+
 ## Features
 
 - Notebooks with college-ruled, grid, dot-grid or blank paper
