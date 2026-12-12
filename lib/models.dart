@@ -71,6 +71,20 @@ class Stroke {
     return _bounds = Rect.fromLTRB(minX, minY, maxX, maxY);
   }
 
+  /// The same stroke, moved by [by].
+  Stroke shifted(Offset by) => Stroke(
+    color: color,
+    width: width,
+    points: [
+      for (var i = 0; i < points.length; i++)
+        switch (i % 3) {
+          0 => points[i] + by.dx,
+          1 => points[i] + by.dy,
+          _ => points[i],
+        },
+    ],
+  );
+
   /// Whether a circle at [center] with [radius] touches this stroke.
   bool hitTest(Offset center, double radius) {
     if (length == 0) return false;

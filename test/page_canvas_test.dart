@@ -13,7 +13,13 @@ void main() {
   late int panEnds;
   late int holds;
 
-  Future<void> pump(WidgetTester tester, {bool panning = false}) {
+  late Set<Stroke>? lasso;
+
+  Future<void> pump(
+    WidgetTester tester, {
+    bool panning = false,
+    Tool tool = Tool.pen,
+  }) {
     return tester.pumpWidget(
       MaterialApp(
         home: Center(
@@ -24,7 +30,7 @@ void main() {
               model: model,
               paper: PaperStyle.blank,
               settings: ToolSettings(
-                tool: Tool.pen,
+                tool: tool,
                 color: 0xFF000000,
                 width: 3,
                 fingerDraws: false,
@@ -34,6 +40,8 @@ void main() {
               pinching: ValueNotifier(false),
               onAction: (_, a) => actions.add(a),
               onDoubleTap: () => doubleTaps++,
+              lasso: lasso,
+              onLasso: (s) => lasso = s,
               hold: PenHold(start: (_) => holds++, move: (_) {}, end: (_) {}),
               pan: PenPan(
                 start: () {},
@@ -60,6 +68,7 @@ void main() {
     panned = Offset.zero;
     panEnds = 0;
     holds = 0;
+    lasso = null;
   });
 
   /// Touches down at [start] (ms) for [held] ms, going through [path] (a
@@ -85,6 +94,109 @@ void main() {
     await g.up(timeStamp: Duration(milliseconds: start + held));
     await tester.pump(const Duration(milliseconds: 400));
   }
+
+  group('lasso', () {
+    // The canvas is 500 px wide, so page units are half a pixel. Touches
+    // start at its center: (500, 600) in page units, as the test window is
+    // only 600 px high.
+    Stroke line(double x, double y) => Stroke(color: 0xFF000000, width: 3)
+      ..add(x, y, 0.5)
+      ..add(x + 40, y, 0.5);
+
+    late Stroke inside, outside;
+
+    setUp(() {
+      inside = line(540, 680);
+      outside = line(100, 100);
+      model.page.strokes.addAll([inside, outside]);
+    });
+
+    const loop = [Offset(60, 0), Offset(60, 60), Offset(0, 60)];
+
+    testWidgets('a loop picks the writing inside, a tap lets go', (
+      tester,
+    ) async {
+      await pump(tester, tool: Tool.lasso);
+      await touch(tester, 5000, 200, loop);
+      expect(lasso, {inside});
+      expect(model.page.strokes, [inside, outside]);
+      expect(actions, isEmpty);
+
+      await pump(tester, tool: Tool.lasso);
+      final corner = tester.getTopLeft(find.byType(PageCanvas));
+      await tap(tester, corner + const Offset(20, 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(lasso, isNull);
+    });
+
+    testWidgets('dragging moves it, as one undoable change', (tester) async {
+      lasso = {inside};
+      await pump(tester, tool: Tool.lasso);
+      final at =
+          tester.getTopLeft(find.byType(PageCanvas)) + const Offset(280, 340);
+      final g = await tester.startGesture(at, kind: PointerDeviceKind.stylus);
+      // Resting on it first doesn't open the menu.
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(holds, 0);
+      await g.moveBy(const Offset(-30, 20));
+      await tester.pump();
+      await g.moveBy(const Offset(-70, 30));
+      await tester.pump();
+      // Nothing changes until the pen lifts.
+      expect(model.page.strokes, [inside, outside]);
+      await g.up();
+      await tester.pump();
+
+      final moved = model.page.strokes.first;
+      expect(moved.points, [340, 780, 0.5, 380, 780, 0.5]);
+      expect(model.page.strokes.last, outside);
+      expect(lasso, {moved});
+      actions.single.revert(model.page);
+      expect(model.page.strokes, [inside, outside]);
+      actions.single.apply(model.page);
+      expect(model.page.strokes, [moved, outside]);
+    });
+
+    testWidgets('writing stops at the edge of the page', (tester) async {
+      lasso = {inside};
+      await pump(tester, tool: Tool.lasso);
+      final at =
+          tester.getTopLeft(find.byType(PageCanvas)) + const Offset(280, 340);
+      final g = await tester.startGesture(at, kind: PointerDeviceKind.stylus);
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.moveBy(const Offset(2000, -2000));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 400));
+      final box = inkBounds([model.page.strokes.first])!;
+      expect(box.right, closeTo(kPageWidth, 0.01));
+      expect(box.top, closeTo(0, 0.01));
+    });
+
+    testWidgets('an interrupted drag puts it back', (tester) async {
+      lasso = {inside};
+      await pump(tester, tool: Tool.lasso);
+      final at =
+          tester.getTopLeft(find.byType(PageCanvas)) + const Offset(280, 340);
+      final g = await tester.startGesture(at, kind: PointerDeviceKind.stylus);
+      await g.moveBy(const Offset(50, 50));
+      await g.cancel();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(model.page.strokes, [inside, outside]);
+      expect(actions, isEmpty);
+    });
+
+    testWidgets('holding still off the writing opens the menu', (tester) async {
+      lasso = {inside};
+      await pump(tester, tool: Tool.lasso);
+      final at =
+          tester.getTopLeft(find.byType(PageCanvas)) + const Offset(20, 400);
+      final g = await tester.startGesture(at, kind: PointerDeviceKind.stylus);
+      await tester.pump(const Duration(milliseconds: 300));
+      await g.up();
+      expect(holds, 1);
+      expect(lasso, {inside});
+    });
+  });
 
   testWidgets('a still pen opens the menu, trembling a little', (tester) async {
     await pump(tester);

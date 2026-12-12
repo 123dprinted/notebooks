@@ -104,6 +104,9 @@ class _NotebookScreenState extends State<NotebookScreen>
   ({PageModel model, Rect rect})? _selection;
   bool _capturing = false;
 
+  /// The strokes picked with the lasso, to move them.
+  ({PageModel model, Set<Stroke> strokes})? _lasso;
+
   /// The tool to go back to after asking about a selection.
   Tool _drawTool = Tool.pen;
 
@@ -245,6 +248,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       model.page.strokes
         ..clear()
         ..addAll(fresh.strokes);
+      if (_lasso?.model == model) _lasso = null;
       if (_chats[id]?.busy != true) {
         model.page.chat
           ..clear()
@@ -312,6 +316,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       final model = _modelFor(action.pageId);
       if (model == null) continue;
       action.revert(model.page);
+      _lasso = null;
       model.changed();
       _markDirty(model);
       break;
@@ -325,6 +330,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       final model = _modelFor(action.pageId);
       if (model == null) continue;
       action.apply(model.page);
+      _lasso = null;
       model.changed();
       _markDirty(model);
       break;
@@ -386,6 +392,7 @@ class _NotebookScreenState extends State<NotebookScreen>
   void _clearPage(PageModel model) {
     if (model.page.strokes.isEmpty) return;
     final removed = clearPage(model.page);
+    _lasso = null;
     model.changed();
     _onAction(model, EditAction.erase(model.page.id, removed));
   }
@@ -720,10 +727,9 @@ class _NotebookScreenState extends State<NotebookScreen>
     setState(() {
       _tool = tool;
       _panning = false;
-      if (tool != Tool.select) {
-        _selection = null;
-        _drawTool = tool;
-      }
+      _lasso = null;
+      if (tool != Tool.select) _selection = null;
+      if (tool == Tool.pen || tool == Tool.eraser) _drawTool = tool;
     });
   }
 
@@ -732,6 +738,13 @@ class _NotebookScreenState extends State<NotebookScreen>
     final selection = _selection;
     if (_tool != Tool.select || selection == null) return null;
     return _pages.contains(selection.model) ? selection : null;
+  }
+
+  /// The lassoed strokes, if they are still showing.
+  ({PageModel model, Set<Stroke> strokes})? get _activeLasso {
+    final lasso = _lasso;
+    if (_tool != Tool.lasso || lasso == null) return null;
+    return _pages.contains(lasso.model) ? lasso : null;
   }
 
   /// Attaches the selection to its page's conversation, opens the AI card
@@ -1029,6 +1042,12 @@ class _NotebookScreenState extends State<NotebookScreen>
         onPick: () => _pickTool(Tool.eraser),
       ),
       RadialItem(
+        label: 'Lasso (move)',
+        icon: _toolIcon(Tool.lasso),
+        selected: _tool == Tool.lasso,
+        onPick: () => _pickTool(Tool.lasso),
+      ),
+      RadialItem(
         label: 'Select (ask AI)',
         icon: _toolIcon(Tool.select),
         selected: _tool == Tool.select,
@@ -1231,12 +1250,19 @@ class _NotebookScreenState extends State<NotebookScreen>
                       ),
                     ),
                   )
-                else if (_tool == Tool.select && selection == null)
-                  const Positioned(
+                else if (_tool == Tool.select && selection == null ||
+                    _tool == Tool.lasso && _activeLasso == null)
+                  Positioned(
                     left: 0,
                     right: 0,
                     bottom: 20,
-                    child: Center(child: _SelectHint()),
+                    child: Center(
+                      child: _SelectHint(
+                        _tool == Tool.lasso
+                            ? 'Draw a loop around writing, then drag it'
+                            : 'Drag a box around the part you want help with',
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -1389,6 +1415,19 @@ class _NotebookScreenState extends State<NotebookScreen>
                     busy: _capturing,
                     onPressed: _askAi,
                   ),
+                  lasso: _activeLasso?.model == model
+                      ? _activeLasso?.strokes
+                      : null,
+                  onLasso: (strokes) {
+                    // A tap is reported a moment later: the tool may have
+                    // changed by then.
+                    if (!mounted || _tool != Tool.lasso) return;
+                    setState(
+                      () => _lasso = strokes == null
+                          ? null
+                          : (model: model, strokes: strokes),
+                    );
+                  },
                   onSelect: (rect) => setState(
                     () => _selection = rect == null
                         ? null
@@ -1522,10 +1561,12 @@ class _BlankPaperPainter extends CustomPainter {
 
 /// Two fingers on the notebook. It takes effect once they move past
 /// [_pinchSlop], so two resting fingers (or a palm) don't nudge the view.
-/// Floats over the pages while the select tool is on and nothing is
+/// Floats over the pages while the select tool or lasso is on and nothing is
 /// selected yet.
 class _SelectHint extends StatelessWidget {
-  const _SelectHint();
+  const _SelectHint(this.text);
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
@@ -1536,10 +1577,7 @@ class _SelectHint extends StatelessWidget {
       shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Text(
-          'Drag a box around the part you want help with',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
+        child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
       ),
     );
   }
@@ -2102,6 +2140,7 @@ Widget _toolIcon(Tool tool) => switch (tool) {
   Tool.pen => const Icon(Icons.edit),
   Tool.eraser => const _EraserIcon(),
   Tool.select => const Icon(Icons.highlight_alt),
+  Tool.lasso => const _LassoIcon(),
 };
 
 /// A panel the tool menu opens (color, size), with a way back to the ring.
@@ -2236,6 +2275,46 @@ class _WidthPreviewPainter extends CustomPainter {
   @override
   bool shouldRepaint(_WidthPreviewPainter old) =>
       old.width != width || old.color != color || old.scale != scale;
+}
+
+/// Material icons have no lasso either.
+class _LassoIcon extends StatelessWidget {
+  const _LassoIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = IconTheme.of(context).color ?? Colors.black;
+    return SizedBox.square(
+      dimension: 24,
+      child: CustomPaint(painter: _LassoPainter(color)),
+    );
+  }
+}
+
+/// A loop of rope with a knot and a loose end.
+class _LassoPainter extends CustomPainter {
+  _LassoPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rope = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2
+      ..color = color;
+    canvas.drawOval(const Rect.fromLTWH(2.5, 3, 19, 12), rope);
+    canvas.drawCircle(const Offset(7, 15), 2, rope);
+    canvas.drawPath(
+      Path()
+        ..moveTo(7, 17)
+        ..quadraticBezierTo(7.5, 21, 12, 21.5),
+      rope,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LassoPainter old) => old.color != color;
 }
 
 /// Material icons have no eraser, so draw a simple one.

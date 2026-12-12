@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'models.dart';
@@ -111,6 +112,70 @@ bool eraseAlong(NotebookPage page, Offset from, Offset to, double radius) {
     changed = true;
   }
   return changed;
+}
+
+/// The strokes of [page] that a loop drawn with the lasso catches: those
+/// with at least half of their points inside. The loop closes itself.
+Set<Stroke> strokesInLoop(NotebookPage page, List<Offset> loop) {
+  if (loop.length < 3) return {};
+  var area = Rect.fromPoints(loop.first, loop.first);
+  for (final p in loop) {
+    area = area.expandToInclude(Rect.fromPoints(p, p));
+  }
+  return {
+    for (final stroke in page.strokes)
+      if (stroke.length > 0 && stroke.bounds.inflate(1).overlaps(area))
+        if (_pointsInside(stroke, loop) * 2 >= stroke.length) stroke,
+  };
+}
+
+int _pointsInside(Stroke stroke, List<Offset> loop) {
+  var count = 0;
+  for (var i = 0; i < stroke.length; i++) {
+    if (_insideLoop(stroke.pointAt(i), loop)) count++;
+  }
+  return count;
+}
+
+/// By winding number, so where a sloppy loop overlaps itself still counts
+/// as inside.
+bool _insideLoop(Offset p, List<Offset> loop) {
+  var winding = 0;
+  for (var i = 0; i < loop.length; i++) {
+    final a = loop[i], b = loop[(i + 1) % loop.length];
+    if ((a.dy <= p.dy) == (b.dy <= p.dy)) continue;
+    final side = (b.dx - a.dx) * (p.dy - a.dy) - (p.dx - a.dx) * (b.dy - a.dy);
+    if (b.dy > a.dy && side > 0) winding++;
+    if (b.dy < a.dy && side < 0) winding--;
+  }
+  return winding != 0;
+}
+
+/// The box around [strokes]' ink; null if there are none.
+Rect? inkBounds(Iterable<Stroke> strokes) {
+  Rect? box;
+  for (final s in strokes) {
+    final ink = s.bounds.inflate(s.width * 0.75);
+    box = box?.expandToInclude(ink) ?? ink;
+  }
+  return box;
+}
+
+/// [by], cut short so that [box] isn't pushed over the page's edge.
+Offset keepOnPage(Rect box, Offset by) => Offset(
+  by.dx.clamp(math.min(0, -box.left), math.max(0, kPageWidth - box.right)),
+  by.dy.clamp(math.min(0, -box.top), math.max(0, kPageHeight - box.bottom)),
+);
+
+/// Moves [strokes] on [page], keeping their place in the drawing order.
+/// Returns the moved copies, which take the originals' place.
+Set<Stroke> moveStrokes(NotebookPage page, Set<Stroke> strokes, Offset by) {
+  final moved = <Stroke>{};
+  for (var i = 0; i < page.strokes.length; i++) {
+    if (!strokes.contains(page.strokes[i])) continue;
+    moved.add(page.strokes[i] = page.strokes[i].shifted(by));
+  }
+  return moved;
 }
 
 /// Removes all strokes from [page] as one undoable erase.

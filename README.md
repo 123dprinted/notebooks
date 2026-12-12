@@ -13,6 +13,7 @@ Screen) and works offline.
 - Notebooks with college-ruled, grid, dot-grid or blank paper
 - Pressure-sensitive pen with a color wheel, recent colors and a width slider
 - Eraser that erases only what it touches, with a size slider; undo and redo
+- Lasso: draw a loop around writing and drag it to another place on the page
 - Pages side by side: swipe to turn pages; swiping past a written last page adds a new one
 - Pinch to zoom (50%–300%) and pan freely
 - Palm rejection: while the Pencil is down, a resting hand can't scroll or zoom

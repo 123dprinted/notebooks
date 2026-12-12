@@ -25,6 +25,27 @@ void main() {
     expect(s.hitTest(const Offset(50, 40), 4), isFalse);
   });
 
+  test('a loop catches strokes mostly inside it, however sloppy', () {
+    final inside = line(20, 50, 80, 50);
+    final mostlyOut = Stroke(color: 0xFF000000, width: 3)
+      ..add(90, 60, 0.5)
+      ..add(150, 60, 0.5)
+      ..add(200, 60, 0.5);
+    final dot = Stroke(color: 0xFF000000, width: 3)..add(10, 10, 0.5);
+    final page = NotebookPage(id: 'p', strokes: [inside, mostlyOut, dot]);
+    const square = [
+      Offset(0, 0),
+      Offset(100, 0),
+      Offset(100, 100),
+      Offset(0, 100),
+    ];
+    expect(strokesInLoop(page, square), {inside, dot});
+    expect(strokesInLoop(page, square.reversed.toList()), {inside, dot});
+    // Going round past the start still counts as inside.
+    expect(strokesInLoop(page, [...square, ...square]), {inside, dot});
+    expect(strokesInLoop(page, square.sublist(0, 2)), isEmpty);
+  });
+
   test('eraser cuts only what it touches, like a real eraser', () {
     final a = line(0, 0, 100, 0);
     final b = line(0, 100, 100, 100);

@@ -17,6 +17,9 @@ enum Tool {
 
   /// Drag a box around part of a page (to ask AI about it).
   select,
+
+  /// Draw a loop around writing, then drag it somewhere else.
+  lasso,
 }
 
 /// The current tool choice, passed down to every page.
@@ -123,6 +126,22 @@ class PageModel extends ChangeNotifier {
   ui.Picture? _picture;
   PaperStyle? _pictureFor;
 
+  /// Strokes being dragged with the lasso: left out of [picture], as they
+  /// are drawn where the pen has them.
+  Set<Stroke> _lifted = const {};
+
+  void lift(Set<Stroke> strokes) {
+    _lifted = strokes;
+    changed();
+  }
+
+  /// Puts lifted strokes back without repainting now (for a page that is
+  /// going away mid-drag).
+  void dropLifted() {
+    _lifted = const {};
+    _dropPicture();
+  }
+
   /// Call after changing [page]'s strokes.
   void changed() {
     _dropPicture();
@@ -140,7 +159,7 @@ class PageModel extends ChangeNotifier {
     );
     paintPaper(canvas, paper);
     for (final stroke in page.strokes) {
-      paintStroke(canvas, stroke);
+      if (!_lifted.contains(stroke)) paintStroke(canvas, stroke);
     }
     _pictureFor = paper;
     return _picture = recorder.endRecording();
@@ -173,6 +192,8 @@ class PageCanvas extends StatefulWidget {
     this.selection,
     this.onSelect,
     this.selectionBadge,
+    this.lasso,
+    this.onLasso,
     this.hold,
     this.onDoubleTap,
     this.pan,
@@ -199,6 +220,14 @@ class PageCanvas extends StatefulWidget {
   /// It sits outside the drawing area's pointer handling, so tapping it
   /// doesn't start a new selection.
   final Widget? selectionBadge;
+
+  /// The strokes on this page picked with the lasso, if any. Dragging them
+  /// moves them.
+  final Set<Stroke>? lasso;
+
+  /// Called when the lasso picked strokes, with the moved copies after a
+  /// drag, and with null when nothing is picked any more.
+  final ValueChanged<Set<Stroke>?>? onLasso;
 
   /// Holding the pen still opens the tool menu through this.
   final PenHold? hold;
@@ -231,6 +260,15 @@ class _PageCanvasState extends State<PageCanvas> {
   /// Where the current select drag began.
   Offset? _selectStart;
 
+  /// The lassoed strokes this touch is moving, and where it took hold of
+  /// them (page coordinates).
+  Set<Stroke>? _moving;
+  Offset _grabbedAt = Offset.zero;
+
+  /// How far (logical px) outside the lassoed strokes' box still takes hold
+  /// of them: a lone digit is a small thing to hit.
+  static const _grabReach = 16.0;
+
   /// Runs while the pen is held still after touching down.
   Timer? _holdTimer;
   Offset? _downAt;
@@ -262,7 +300,9 @@ class _PageCanvasState extends State<PageCanvas> {
   void initState() {
     super.initState();
     widget.pinching.addListener(_onPinching);
-    _live.selection = widget.selection;
+    _live
+      ..selection = widget.selection
+      ..lassoed = inkBounds(widget.lasso ?? const {});
   }
 
   @override
@@ -271,6 +311,11 @@ class _PageCanvasState extends State<PageCanvas> {
     if (old.selection != widget.selection) {
       _live
         ..selection = widget.selection
+        ..update();
+    }
+    if (!identical(old.lasso, widget.lasso)) {
+      _live
+        ..lassoed = inkBounds(widget.lasso ?? const {})
         ..update();
     }
     if (old.pinching != widget.pinching) {
@@ -287,6 +332,7 @@ class _PageCanvasState extends State<PageCanvas> {
     // Keep a tap still waiting to be committed (once this frame is done).
     final tap = _lastTap;
     if (tap != null) scheduleMicrotask(tap.commit);
+    if (_moving != null) widget.model.dropLifted();
     _live.dispose();
     super.dispose();
   }
@@ -352,7 +398,17 @@ class _PageCanvasState extends State<PageCanvas> {
     // last tap now, so strokes keep their order.
     final last = _lastTap;
     if (last != null && !last.pairs(e.position, e.timeStamp)) _flushTap();
-    if (widget.hold != null) {
+    final pos = _toPage(e.localPosition);
+    final lasso = widget.lasso;
+    // Taking hold of lassoed writing: resting the pen on it before dragging
+    // mustn't open the menu.
+    final grabs =
+        !widget.settings.panning &&
+        widget.settings.tool == Tool.lasso &&
+        e.kind != PointerDeviceKind.invertedStylus &&
+        lasso != null &&
+        (_live.lassoed?.inflate(_grabReach / _scale).contains(pos) ?? false);
+    if (widget.hold != null && !grabs) {
       final ink = _inkTime;
       final writing = ink != null && e.timeStamp - ink < PenHold.writing;
       _holdTimer = Timer(
@@ -367,17 +423,18 @@ class _PageCanvasState extends State<PageCanvas> {
     // watches for a hold or a double tap.
     if (_panTouch) return;
     widget.penDown.value = true;
-    final pos = _toPage(e.localPosition);
     final eraser =
         widget.settings.tool == Tool.eraser ||
         e.kind == PointerDeviceKind.invertedStylus;
-    final select = !eraser && widget.settings.tool == Tool.select;
-    _activeTool = eraser
-        ? Tool.eraser
-        : select
-        ? Tool.select
-        : Tool.pen;
-    if (select) {
+    final tool = eraser ? Tool.eraser : widget.settings.tool;
+    _activeTool = tool;
+    if (grabs) {
+      _moving = lasso;
+      _grabbedAt = pos;
+    } else if (tool == Tool.lasso) {
+      _live.loop = [pos];
+      _live.update();
+    } else if (tool == Tool.select) {
       _selectStart = pos;
       _live.selecting = Rect.fromPoints(pos, pos);
       _live.update();
@@ -430,6 +487,10 @@ class _PageCanvasState extends State<PageCanvas> {
       _eraseTo(pos);
       return;
     }
+    if (_activeTool == Tool.lasso) {
+      _lassoTo(pos, (e.position - (downAt ?? e.position)).distance);
+      return;
+    }
     if (_activeTool == Tool.select) {
       final start = _selectStart;
       if (start != null) {
@@ -443,6 +504,32 @@ class _PageCanvasState extends State<PageCanvas> {
     final last = stroke.pointAt(stroke.length - 1);
     if ((pos - last).distance < 0.6) return;
     stroke.add(pos.dx, pos.dy, _pressure(e));
+    _live.update();
+  }
+
+  /// The pen, [strayed] logical px from where it landed, moves the lassoed
+  /// strokes or goes on with the loop.
+  void _lassoTo(Offset pos, double strayed) {
+    final moving = _moving;
+    final box = _live.lassoed;
+    if (moving == null) {
+      final loop = _live.loop;
+      if (loop == null || (pos - loop.last).distance < 1) return;
+      loop.add(pos);
+    } else if (box != null) {
+      if (_live.lifted == null) {
+        // Not for a tap's trembling.
+        if (strayed <= PenHold.still) return;
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        for (final stroke in widget.model.page.strokes) {
+          if (moving.contains(stroke)) paintStroke(canvas, stroke);
+        }
+        _live.lifted = recorder.endRecording();
+        widget.model.lift(moving);
+      }
+      _live.liftedBy = keepOnPage(box, pos - _grabbedAt);
+    }
     _live.update();
   }
 
@@ -486,6 +573,8 @@ class _PageCanvasState extends State<PageCanvas> {
       case Tool.select:
         _live.selecting = null;
         _selectStart = null;
+      case Tool.lasso:
+        _live.loop = null;
       case Tool.pen || null:
         _live.stroke = null;
     }
@@ -547,6 +636,7 @@ class _PageCanvasState extends State<PageCanvas> {
     final (commit, revert) = _endTouch(
       panTouch: panTouch,
       cancelled: cancelled,
+      tap: isTap,
     );
     if (isTap && _lastAt != null) {
       _lastTap = _Tap(_lastAt!, _upTime, commit, revert);
@@ -570,6 +660,7 @@ class _PageCanvasState extends State<PageCanvas> {
   (VoidCallback, VoidCallback) _endTouch({
     required bool panTouch,
     required bool cancelled,
+    bool tap = false,
   }) {
     void none() {}
     final tool = _activeTool;
@@ -589,6 +680,38 @@ class _PageCanvasState extends State<PageCanvas> {
           final big = area.width >= 12 && area.height >= 12;
           widget.onSelect?.call(big ? area : null);
         }
+        return (none, none);
+      case Tool.lasso:
+        final loop = _live.loop;
+        _live.loop = null;
+        final moving = _moving;
+        _moving = null;
+        if (moving == null) {
+          _live.update();
+          if (cancelled || loop == null) return (none, none);
+          // A tap lets go of the strokes, unless it turns out to be half of
+          // a double tap.
+          if (tap) return (() => widget.onLasso?.call(null), none);
+          final caught = strokesInLoop(model.page, loop);
+          widget.onLasso?.call(caught.isEmpty ? null : caught);
+          return (none, none);
+        }
+        if (_live.lifted == null) return (none, none);
+        final by = _live.liftedBy;
+        _live.dropLifted();
+        if (!cancelled && !tap && by != Offset.zero) {
+          final before = List.of(model.page.strokes);
+          final moved = moveStrokes(model.page, moving, by);
+          // Already here, so the box doesn't jump back for a frame.
+          _live.lassoed = inkBounds(moved);
+          widget.onAction(
+            model,
+            EditAction.replace(model.page.id, before, model.page.strokes),
+          );
+          widget.onLasso?.call(moved);
+        }
+        model.lift(const {});
+        _live.update();
         return (none, none);
       case Tool.eraser:
         final before = _eraseBefore;
@@ -713,7 +836,28 @@ class _LiveLayer extends ChangeNotifier {
   Rect? selecting;
   Rect? selection;
   Color selectionColor = const Color(0xFF3F51B5);
+
+  /// The loop being drawn with the lasso, and the box around what it caught.
+  List<Offset>? loop;
+  Rect? lassoed;
+
+  /// The caught strokes while they are dragged, and how far.
+  ui.Picture? lifted;
+  Offset liftedBy = Offset.zero;
+
+  void dropLifted() {
+    lifted?.dispose();
+    lifted = null;
+    liftedBy = Offset.zero;
+  }
+
   void update() => notifyListeners();
+
+  @override
+  void dispose() {
+    dropLifted();
+    super.dispose();
+  }
 }
 
 class _PagePainter extends CustomPainter {
@@ -756,6 +900,22 @@ class _LivePainter extends CustomPainter {
     if (stroke != null) paintStroke(canvas, stroke);
     final box = live.selecting ?? live.selection;
     if (box != null) _paintSelection(canvas, box, scale, live.selectionColor);
+    final lassoed = live.lassoed;
+    if (lassoed != null && live.loop == null) {
+      canvas.save();
+      canvas.translate(live.liftedBy.dx, live.liftedBy.dy);
+      final lifted = live.lifted;
+      if (lifted != null) canvas.drawPicture(lifted);
+      _paintSelection(
+        canvas,
+        lassoed.inflate(6 / scale),
+        scale,
+        live.selectionColor,
+      );
+      canvas.restore();
+    }
+    final loop = live.loop;
+    if (loop != null) _paintLoop(canvas, loop, scale, live.selectionColor);
     final eraser = live.eraser;
     if (eraser != null) {
       canvas.drawCircle(
@@ -772,6 +932,30 @@ class _LivePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LivePainter old) => old.live != live;
+
+  /// The lasso's line so far, and a fainter one showing how it will close.
+  static void _paintLoop(
+    Canvas canvas,
+    List<Offset> loop,
+    double scale,
+    Color c,
+  ) {
+    if (loop.length < 2) return;
+    final line = Paint()
+      ..color = c
+      ..strokeWidth = 2 / scale
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    final path = Path()..addPolygon(loop, false);
+    canvas.drawPath(path, Paint()..color = c.withValues(alpha: 0.08));
+    canvas.drawPath(path, line);
+    canvas.drawLine(
+      loop.last,
+      loop.first,
+      line..color = c.withValues(alpha: 0.35),
+    );
+  }
 
   /// A tinted box with a dashed outline, the same thickness at any zoom.
   static void _paintSelection(Canvas canvas, Rect box, double scale, Color c) {

@@ -31,11 +31,18 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   (2026-12-11), like a real eraser: `Stroke.eraseNear` resamples the stroke and cuts out points
   within reach of the eraser's path (radius + 0.75 × width, the ink's max half-width), leaving
   the rest as new strokes; single-point leftovers are dropped.
+  Also the lasso's logic: `strokesInLoop` (whole strokes with at least half their points inside),
+  `keepOnPage`, `moveStrokes`.
 - `lib/storage.dart`: `NoteStore` saves to IndexedDB through `hive_ce` boxes `notebooks`, `pages`
   and `settings` (JSON strings). It also does backup export/parse/import (JSON, `"app": "notebooks"`).
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
+  Lasso (`Tool.lasso`, 2026-12-12): draw a loop, then drag the dashed box (`PageCanvas.lasso`, kept
+  in `_lasso` of the screen, cleared by tapping elsewhere, undo/redo, a synced change or picking a
+  tool). While dragging, `PageModel.lift` leaves the strokes out of the cached picture and
+  `_LiveLayer.lifted` draws them; lifting the pen records one `EditAction.replace`. Touches on the
+  box never open the tool menu. Moves stay within one page.
 - `lib/latex.dart`: `replaceLatex` (2026-12-12) finds the formulas in an answer, skipping code and
   prices; each `LatexMath` has the LaTeX (`tex`, with environments the typesetter lacks rewritten
   to `aligned`) and one-line Unicode (`plain`: `\frac{x^2}{3}` → x²/3). `parseMarkdown` turns
@@ -53,7 +60,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   `PageCanvas` undoes what the touch did (dot, erasing, box) and forwards the rest of the touch
   to `_menuTrack`/`_menuRelease`. Slide onto a button and lift to pick it; lift without moving
   and the menu stays open for tapping; lift far outside, or tap anywhere off the buttons (the middle too), to close. Just the
-  buttons float: no disc behind them, no close button. Ring: pen, eraser, select,
+  buttons float: no disc behind them, no close button. Ring: pen, eraser, lasso, select,
   redo, More, undo, size, color (`_menuItems`, `_MenuView`); More shows extras: AI chat,
   fingers toggle, zoom in / reset / out. Undo, redo and zoom keep the menu open. Color and size
   open `_ColorPanel` / `_SizePanel` in place. The app bar keeps only the title and a button
@@ -116,7 +123,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   storing `<data>/<kind>/<id>.json`. Binds 127.0.0.1 by default; meant for `tailscale serve`.
   `tool/bundle.sh` builds `dist/notebooks` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
-- `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
+- `test/page_canvas_test.dart`: lasso, holding still, double tap (no ink, toggles), single taps, panning.
 - `test/markdown_text_test.dart`: Markdown parsing (math left alone) and rendering.
 - `test/latex_test.dart`: formulas typeset, their Unicode form, and text that must not be touched (prices, code).
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
@@ -159,7 +166,7 @@ eraser, undo, persistence across reload. **Not yet tested on a real iPad or with
 (pressure, palm rejection, share sheet, Add to Home Screen).
 
 The user chose: all four paper styles; pen (colors and widths) + stroke eraser + undo/redo;
-backup as an export/import file. Deferred: highlighter, lasso select, PDF export.
+backup as an export/import file. Deferred: highlighter, PDF export.
 
 ## Next steps
 
@@ -175,7 +182,7 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    pinch): zoom, horizontal page swiping, the one-row toolbar. Not yet tested on the iPad.
    Testing tip: synthetic `PointerEvent`s on `flutter-view` need clientX/Y multiplied by
    `devicePixelRatio`. Use http://127.0.0.1:8765 to test with storage separate from localhost.
-4. Possible features: highlighter, lasso select, PDF export.
+4. Possible features: highlighter, PDF export.
 5. Ask AI about a selected area (e.g. next step of an integral). Built 2026-12-11: the select tool
    (`Tool.select`, dashed box, a hint (`_SelectHint`) until something is selected, then a coral
    `_AskAiBadge` on the box's top-left corner, placed by `PageCanvas.selectionBadge` outside the
