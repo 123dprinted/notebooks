@@ -50,7 +50,7 @@ class PenHold {
   final ValueChanged<Offset?> end;
 
   /// How long the pen must stay put before the menu opens.
-  static const delay = Duration(milliseconds: 350);
+  static const delay = Duration(milliseconds: 200);
 
   /// How far (logical px) the pen may wander and still count as held.
   static const slop = 8.0;

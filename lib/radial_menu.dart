@@ -49,19 +49,17 @@ bool radialOutside(Offset delta) =>
     delta.distance > radialRadius + radialButton / 2 + 48;
 
 /// The ring of buttons, [radialSize] square. [hover] is the button the pen
-/// is sliding over, if any; tapping a button picks it, tapping the middle
-/// calls [onClose].
+/// is sliding over, if any; tapping a button picks it. Just the buttons
+/// float: taps anywhere else fall through (the backdrop closes the menu).
 class RadialMenu extends StatelessWidget {
   const RadialMenu({
     super.key,
     required this.items,
     required this.hover,
-    required this.onClose,
   });
 
   final List<RadialItem> items;
   final int? hover;
-  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -72,40 +70,38 @@ class RadialMenu extends StatelessWidget {
       dimension: radialSize,
       child: Stack(
         children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: scheme.surfaceContainer.withValues(alpha: 0.94),
-                border: Border.all(color: scheme.outlineVariant),
-                boxShadow: const [
-                  BoxShadow(blurRadius: 16, color: Color(0x40000000)),
-                ],
+          // The middle shows the name of the button being slid over.
+          // Nothing else is hit here, so a tap in the middle (or anywhere
+          // off the buttons) reaches the backdrop behind, which closes.
+          if (hovered != null)
+            Positioned(
+              left: c - 60,
+              top: c - 14,
+              width: 120,
+              height: 28,
+              child: IgnorePointer(
+                child: Center(
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: scheme.inverseSurface,
+                      shape: const StadiumBorder(),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        hovered.label,
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: scheme.onInverseSurface),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-          // The middle: the name of the button being slid over, or a close
-          // button.
-          Positioned(
-            left: c - _deadZone,
-            top: c - _deadZone,
-            width: 2 * _deadZone,
-            height: 2 * _deadZone,
-            child: hovered != null
-                ? Center(
-                    child: Text(
-                      hovered.label,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                  )
-                : IconButton(
-                    tooltip: 'Close',
-                    onPressed: onClose,
-                    icon: const Icon(Icons.close, size: 20),
-                  ),
-          ),
           for (var i = 0; i < items.length; i++)
             _button(context, i, c, scheme),
         ],
@@ -139,6 +135,7 @@ class RadialMenu extends StatelessWidget {
         message: item.label,
         child: Material(
           color: fill,
+          elevation: 4,
           shape: CircleBorder(
             side: BorderSide(
               color: item.selected ? scheme.primary : scheme.outlineVariant,

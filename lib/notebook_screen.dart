@@ -1082,7 +1082,7 @@ class _NotebookScreenState extends State<NotebookScreen>
     final items = _menuItems();
     final Widget menu;
     if (items != null) {
-      menu = RadialMenu(items: items, hover: _menuHover, onClose: _closeMenu);
+      menu = RadialMenu(items: items, hover: _menuHover);
     } else {
       final color = _menuView == _MenuView.color;
       menu = _MenuPanel(

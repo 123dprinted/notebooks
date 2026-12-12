@@ -39,10 +39,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/radial_menu.dart`: the tool menu ring (`RadialMenu`, `RadialItem`, `radialHit`:
   buttons clockwise from the top). Added 2026-12-11, replacing the toolbar.
 - `lib/notebook_screen.dart`: the tool menu (the user's choices, 2026-12-11): holding the pen
-  still for 0.35 s (`PenHold.delay`, within `PenHold.slop` = 8 px) opens a ring around it;
+  still for 0.2 s (`PenHold.delay`, within `PenHold.slop` = 8 px) opens a ring around it;
   `PageCanvas` undoes what the touch did (dot, erasing, box) and forwards the rest of the touch
   to `_menuTrack`/`_menuRelease`. Slide onto a button and lift to pick it; lift without moving
-  and the menu stays open for tapping; lift far outside to close. Ring: pen, eraser, select,
+  and the menu stays open for tapping; lift far outside, or tap anywhere off the buttons (the middle too), to close. Just the
+  buttons float: no disc behind them, no close button. Ring: pen, eraser, select,
   redo, More, undo, size, color (`_menuItems`, `_MenuView`); More shows extras: AI chat,
   fingers toggle, zoom in / reset / out. Undo, redo and zoom keep the menu open. Color and size
   open `_ColorPanel` / `_SizePanel` in place. The app bar keeps only the title and a button
