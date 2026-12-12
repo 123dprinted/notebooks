@@ -1,4 +1,4 @@
-# Class Notes
+# Notebooks
 
 A handwritten notebook app for iPad and Apple Pencil, one notebook per class, built with Flutter
 for the web. It installs on the iPad as a home-screen web app (Safari → Share → Add to Home
@@ -52,13 +52,13 @@ intended setup is [Tailscale](https://tailscale.com), which gives it HTTPS (need
 and the share sheet) and limits access to your own devices.
 
 1. Build the bundle on your development machine: `tool/bundle.sh` (or `tool/bundle.sh arm64`
-   for an ARM server such as a Raspberry Pi). It creates `dist/class-notes` with a standalone
-   `class_notes_server` executable (no Dart needed on the server), the built app and `run.sh`.
-2. Copy it to the server: `scp -r dist/class-notes server:~/`
-3. On the server, keep `~/class-notes/run.sh` running: in a `screen` session, or as a systemd
-   user service (`ExecStart=%h/class-notes/run.sh`, `Restart=on-failure`, plus
+   for an ARM server such as a Raspberry Pi). It creates `dist/notebooks` with a standalone
+   `notebooks_server` executable (no Dart needed on the server), the built app and `run.sh`.
+2. Copy it to the server: `scp -r dist/notebooks server:~/`
+3. On the server, keep `~/notebooks/run.sh` running: in a `screen` session, or as a systemd
+   user service (`ExecStart=%h/notebooks/run.sh`, `Restart=on-failure`, plus
    `loginctl enable-linger` so it runs without being logged in). Notes are stored in
-   `~/class-notes-data`.
+   `~/notebooks-data`.
 4. Share it on your tailnet with HTTPS: `sudo tailscale serve --bg 8780`. It prints the address,
    like `https://server.your-tailnet.ts.net`. (The first time, Tailscale may ask you to enable
    HTTPS certificates for the tailnet in its admin console.)
@@ -66,10 +66,10 @@ and the share sheet) and limits access to your own devices.
    copy of the app (at another address) don't move by themselves: export a backup there and
    import it here, and sync uploads it.
 
-To update, build again, copy with `rsync -a --delete dist/class-notes/ server:~/class-notes/`
+To update, build again, copy with `rsync -a --delete dist/notebooks/ server:~/notebooks/`
 (plain `scp` fails while the server is running, because it can't overwrite the running program),
 then restart `run.sh`; the data folder is kept. Back up
-`~/class-notes-data` like any other folder.
+`~/notebooks-data` like any other folder.
 
 ## Ask AI (Claude)
 
@@ -86,11 +86,11 @@ To turn it on, create an API key in the [Claude Console](https://platform.claude
 on the server, in a file only you can read:
 
 ```bash
-mkdir -p ~/.config/class-notes
-( umask 077; cat > ~/.config/class-notes/anthropic-key )   # paste the key, Enter, then Ctrl+D
+mkdir -p ~/.config/notebooks
+( umask 077; cat > ~/.config/notebooks/anthropic-key )   # paste the key, Enter, then Ctrl+D
 ```
 
 The server reads the file for every question, so no restart is needed (the `ANTHROPIC_API_KEY`
 environment variable works too and takes precedence; `--ai-key-file` picks another file). Without
-a key, the panel says Claude isn't set up. Served from anywhere other than the Class Notes server,
+a key, the panel says Claude isn't set up. Served from anywhere other than the Notebooks server,
 the panel only shows what it would have sent.

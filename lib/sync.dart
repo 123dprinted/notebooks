@@ -21,7 +21,7 @@ enum SyncState {
   offline,
 }
 
-/// Keeps the [NoteStore] in step with the Class Notes server that serves the
+/// Keeps the [NoteStore] in step with the Notebooks server that serves the
 /// app (see `server/`). Works offline-first: notes are always saved on the
 /// device, and sent when the server can be reached.
 ///
@@ -101,14 +101,14 @@ class SyncService {
     }
   }
 
-  /// Whether a Class Notes server answers. A network error counts as
+  /// Whether a Notebooks server answers. A network error counts as
   /// offline (throws); any other answer means there is no server here.
   Future<bool> _ping() async {
     final res = await _client.get(_api.resolve('ping'));
     if (res.statusCode != 200) return false;
     try {
       final body = jsonDecode(res.body);
-      return body is Map && body['app'] == 'class_notes';
+      return body is Map && body['app'] == 'notebooks';
     } on FormatException {
       return false;
     }

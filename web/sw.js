@@ -1,11 +1,17 @@
 // Offline support: serve from the network when it answers quickly, and from
 // the saved copy when offline or the network is slow. Every successful
 // response refreshes the saved copy, so updates arrive on the next launch.
-const CACHE = 'class-notes-v1';
+const CACHE = 'notebooks-v1';
 const NETWORK_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  // Drop saved copies under older names (such as 'class-notes-v1').
+  for (const name of await caches.keys()) {
+    if (name !== CACHE) await caches.delete(name);
+  }
+  await self.clients.claim();
+})()));
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;

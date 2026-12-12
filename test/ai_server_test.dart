@@ -6,8 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:class_notes/ai.dart';
-import 'package:class_notes/ai_server.dart';
+import 'package:notebooks/ai.dart';
+import 'package:notebooks/ai_server.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 late Directory tmp;
@@ -51,7 +51,7 @@ Map<String, Object?> message(String text, {String stop = 'end_turn'}) => {
 
 void main() {
   setUpAll(() async {
-    tmp = await Directory.systemTemp.createTemp('class_notes_ai_test');
+    tmp = await Directory.systemTemp.createTemp('notebooks_ai_test');
     keyFile = File('${tmp.path}/key');
     fakeClaude = await HttpServer.bind('127.0.0.1', 0);
     fakeClaude.listen((req) async {
@@ -68,7 +68,7 @@ void main() {
       dart,
       [
         'run',
-        'server/bin/class_notes_server.dart',
+        'server/bin/notebooks_server.dart',
         '--web',
         web.path,
         '--data',

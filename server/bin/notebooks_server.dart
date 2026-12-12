@@ -1,8 +1,8 @@
-// Class Notes server: serves the web app and stores notebooks so devices can
+// Notebooks server: serves the web app and stores notebooks so devices can
 // sync. Meant to run behind `tailscale serve`, which adds HTTPS and limits
 // access to your own devices; by default it only listens on 127.0.0.1.
 //
-//   class_notes_server --web build/web --data ~/class-notes-data [--port 8780]
+//   notebooks_server --web build/web --data ~/notebooks-data [--port 8780]
 //
 // Storage: one JSON file per record, <data>/<kind>/<id>.json, where kind is
 // `n` (notebook) or `p` (page). Each file holds {"t": changed-at ms,
@@ -10,7 +10,7 @@
 // small markers ("tombstones") so other devices learn about the deletion.
 //
 // API (JSON):
-//   GET /api/ping                 {"app": "class_notes"}
+//   GET /api/ping                 {"app": "notebooks"}
 //   GET /api/manifest             {"n/<id>": [t, deleted], "p/<id>": ...}
 //   GET /api/rec/<kind>/<id>      the record
 //   PUT /api/rec/<kind>/<id>      store {t, d, body} if t is not older than
@@ -22,7 +22,7 @@
 // Ask AI: the Claude API key stays on this server and never reaches the
 // browser. It is read from the ANTHROPIC_API_KEY environment variable, or
 // else from the file given by --ai-key-file (default
-// ~/.config/class-notes/anthropic-key). The file is read on every question,
+// ~/.config/notebooks/anthropic-key). The file is read on every question,
 // so adding or changing the key needs no restart. Without a key, ping
 // reports "ai": false and the app says Claude isn't set up.
 
@@ -40,7 +40,7 @@ Future<void> main(List<String> args) async {
   final options = _parseArgs(args);
   if (options == null) {
     stderr.writeln(
-      'Usage: class_notes_server --web <dir> --data <dir> '
+      'Usage: notebooks_server --web <dir> --data <dir> '
       '[--port 8780] [--host 127.0.0.1] [--ai-key-file <file>]',
     );
     exit(64);
@@ -54,14 +54,14 @@ Future<void> main(List<String> args) async {
       keyFile: File(
         options['ai-key-file'] ??
             '${Platform.environment['HOME'] ?? '.'}'
-                '/.config/class-notes/anthropic-key',
+                '/.config/notebooks/anthropic-key',
       ),
       // Only for tests: a stand-in for the Claude API.
       api: Uri.parse(options['anthropic-url'] ?? 'https://api.anthropic.com/'),
     ),
   );
   stdout.writeln(
-    'Class Notes server listening on http://${server.address}:${server.port} '
+    'Notebooks server listening on http://${server.address}:${server.port} '
     '(web: ${options['web']}, data: ${options['data']})',
   );
   // Exit cleanly on Ctrl+C.
@@ -168,7 +168,7 @@ class NotesServer {
     final parts = route.split('/');
     if (route == 'ping' && request.method == 'GET') {
       _send(res, 200, {
-        'app': 'class_notes',
+        'app': 'notebooks',
         'ai': await _ai?.isConfigured() ?? false,
       });
     } else if (route == 'ai' && request.method == 'POST') {

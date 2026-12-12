@@ -1,5 +1,5 @@
-name: class_notes_server
-description: Serves the Class Notes web app and stores its notebooks, for syncing between devices.
+name: notebooks_server
+description: Serves the Notebooks web app and stores its notebooks, for syncing between devices.
 publish_to: 'none'
 version: 1.0.0
 

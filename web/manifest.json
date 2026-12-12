@@ -1,6 +1,6 @@
 {
-    "name": "Class Notes",
-    "short_name": "Notes",
+    "name": "Notebooks",
+    "short_name": "Notebooks",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#3F51B5",

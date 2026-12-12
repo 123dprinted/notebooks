@@ -638,7 +638,7 @@ class _BackupDialog extends StatelessWidget {
   String _filename() {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
-    return 'class-notes-backup-${now.year}-${two(now.month)}-${two(now.day)}.json';
+    return 'notebooks-backup-${now.year}-${two(now.month)}-${two(now.day)}.json';
   }
 
   Future<void> _import(BuildContext context) async {
@@ -651,7 +651,7 @@ class _BackupDialog extends StatelessWidget {
       items = NoteStore.parseBackup(text);
     } on FormatException {
       messenger.showSnackBar(
-        const SnackBar(content: Text('That file isn\'t a Class Notes backup.')),
+        const SnackBar(content: Text('That file isn\'t a Notebooks backup.')),
       );
       return;
     }

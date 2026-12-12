@@ -1,6 +1,6 @@
-import 'package:class_notes/editing.dart';
-import 'package:class_notes/models.dart';
-import 'package:class_notes/page_canvas.dart';
+import 'package:notebooks/editing.dart';
+import 'package:notebooks/models.dart';
+import 'package:notebooks/page_canvas.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';

@@ -86,7 +86,10 @@ void requestPersistentStorage() {
 /// `web/index.html` can match it before the app has started.
 void rememberUiStyle(String name) {
   try {
-    web.window.localStorage.setItem('classNotesUi', name);
+    web.window.localStorage
+      ..setItem('notebooksUi', name)
+      // The key's name from before the app was renamed.
+      ..removeItem('classNotesUi');
   } catch (_) {
     // Storage unavailable (e.g. private browsing): the loading screen
     // just uses the classic look.

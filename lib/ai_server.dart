@@ -1,4 +1,4 @@
-// Connects "Ask AI" to Claude through the Class Notes server (see
+// Connects "Ask AI" to Claude through the Notebooks server (see
 // server/bin/ai.dart). The API key stays on the server; the app only sends
 // the selection and the question to its own server.
 
@@ -18,7 +18,7 @@ class ServerAiHelper implements AiHelper {
   final http.Client _client;
 
   /// What the server's ping said: null before it answered, false if there
-  /// is no Class Notes server or it has no API key.
+  /// is no Notebooks server or it has no API key.
   bool? _serverHasAi;
   bool _isNotesServer = false;
 
@@ -37,7 +37,7 @@ class ServerAiHelper implements AiHelper {
           .get(_api.resolve('ping'))
           .timeout(const Duration(seconds: 10));
       final json = res.statusCode == 200 ? jsonDecode(res.body) : null;
-      _isNotesServer = json is Map && json['app'] == 'class_notes';
+      _isNotesServer = json is Map && json['app'] == 'notebooks';
       _serverHasAi = _isNotesServer && (json as Map)['ai'] == true;
     } catch (_) {
       // Offline or no server: leave the last answer as it was.

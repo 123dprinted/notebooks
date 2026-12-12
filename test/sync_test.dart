@@ -5,9 +5,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:class_notes/models.dart';
-import 'package:class_notes/storage.dart';
-import 'package:class_notes/sync.dart';
+import 'package:notebooks/models.dart';
+import 'package:notebooks/storage.dart';
+import 'package:notebooks/sync.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
@@ -36,13 +36,13 @@ Stroke line(double y) =>
 
 void main() {
   setUpAll(() async {
-    tmp = await Directory.systemTemp.createTemp('class_notes_sync_test');
+    tmp = await Directory.systemTemp.createTemp('notebooks_sync_test');
     Hive.init('${tmp.path}/hive');
     final web = await Directory('${tmp.path}/web').create();
     await File('${web.path}/index.html').writeAsString('<!DOCTYPE html>');
     server = await Process.start(dart, [
       'run',
-      'server/bin/class_notes_server.dart',
+      'server/bin/notebooks_server.dart',
       '--web',
       web.path,
       '--data',

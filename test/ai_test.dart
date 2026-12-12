@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:class_notes/ai.dart';
-import 'package:class_notes/models.dart';
+import 'package:notebooks/ai.dart';
+import 'package:notebooks/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Width and height from a PNG's header.

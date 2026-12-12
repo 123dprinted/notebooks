@@ -13,7 +13,7 @@ Future<void> main() async {
   final store = NoteStore();
   await store.init();
   requestPersistentStorage();
-  // Syncs with the Class Notes server when the app is served by it (see
+  // Syncs with the Notebooks server when the app is served by it (see
   // server/); elsewhere notes simply stay on this device.
   final sync = SyncService(store, baseUri: Uri.base)..start();
   AppLifecycleListener(onResume: sync.sync);
@@ -26,13 +26,13 @@ Future<void> main() async {
     rememberUiStyle(uiStyle.value.name);
   });
   // "Ask AI" about a selection: Claude, through the server (which holds the
-  // API key). Without a Class Notes server it falls back to the placeholder.
+  // API key). Without a Notebooks server it falls back to the placeholder.
   final ai = ServerAiHelper(baseUri: Uri.base)..check();
-  runApp(ClassNotesApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
+  runApp(NotebooksApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
 }
 
-class ClassNotesApp extends StatelessWidget {
-  const ClassNotesApp({
+class NotebooksApp extends StatelessWidget {
+  const NotebooksApp({
     super.key,
     required this.store,
     required this.uiStyle,
@@ -50,7 +50,7 @@ class ClassNotesApp extends StatelessWidget {
     return ValueListenableBuilder(
       valueListenable: uiStyle,
       builder: (context, style, _) => MaterialApp(
-        title: 'Class Notes',
+        title: 'Notebooks',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(style),
         home: HomeScreen(store: store, sync: sync, uiStyle: uiStyle, ai: ai),

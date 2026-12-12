@@ -1,5 +1,5 @@
 // "Ask AI" about a selected area of a page. The app talks to an [AiHelper]:
-// `ai_server.dart` connects Claude through the Class Notes server, and
+// `ai_server.dart` connects Claude through the Notebooks server, and
 // [PlaceholderAiHelper] stands in where there is no server. Another AI (for
 // example a local llama.cpp model) would be another [AiHelper], passed in
 // `main.dart`; the panel (`ai_panel.dart`) and select tool needn't change.

@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:class_notes/editing.dart';
-import 'package:class_notes/models.dart';
-import 'package:class_notes/storage.dart';
+import 'package:notebooks/editing.dart';
+import 'package:notebooks/models.dart';
+import 'package:notebooks/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Stroke line(double x1, double y1, double x2, double y2) =>
@@ -115,7 +115,7 @@ void main() {
       updatedAt: 0,
     );
     final text = jsonEncode({
-      'app': 'class_notes',
+      'app': 'notebooks',
       'version': 1,
       'notebooks': [
         {
@@ -130,5 +130,9 @@ void main() {
     expect(items.single.$1.name, 'Bio');
     expect(items.single.$1.paper, PaperStyle.grid);
     expect(items.single.$2.single.strokes.length, 1);
+    // Backups made before the app was renamed still import.
+    final old = text.replaceFirst('"app":"notebooks"', '"app":"class_notes"');
+    expect(old, isNot(text));
+    expect(NoteStore.parseBackup(old).single.$1.name, 'Bio');
   });
 }

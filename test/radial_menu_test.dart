@@ -1,4 +1,4 @@
-import 'package:class_notes/radial_menu.dart';
+import 'package:notebooks/radial_menu.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

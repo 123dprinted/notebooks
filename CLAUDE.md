@@ -1,4 +1,4 @@
-# Class Notes
+# Notebooks
 
 A Flutter **web** app (installable web app) that replaces paper spiral notebooks: one notebook per
 class, handwritten with Apple Pencil on an iPad. The user develops on Linux (Fedora) with no Mac,
@@ -32,7 +32,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   within reach of the eraser's path (radius + 0.75 × width, the ink's max half-width), leaving
   the rest as new strokes; single-point leftovers are dropped.
 - `lib/storage.dart`: `NoteStore` saves to IndexedDB through `hive_ce` boxes `notebooks`, `pages`
-  and `settings` (JSON strings). It also does backup export/parse/import (JSON, `"app": "class_notes"`).
+  and `settings` (JSON strings). It also does backup export/parse/import (JSON, `"app": "notebooks"`).
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
@@ -81,7 +81,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/app_theme.dart`: the two looks, `UiStyle.classic` (Material, the original) and
   `UiStyle.terminal` (added 2026-12-11: Discord-like dark grays, green accent, bundled
   monospace font `AdwaitaMono` from `assets/fonts`, square corners). Setting `uiStyle`; also
-  copied to `localStorage['classNotesUi']` (`rememberUiStyle`) so the loading screen in
+  copied to `localStorage['notebooksUi']` (`rememberUiStyle`) so the loading screen in
   `web/index.html` matches. Look-specific layout goes through `Look.of(context)` (terminal
   shelf uses `_NotebookRow` cards, `desk` is the color behind pages). To remove the Terminal
   look: drop it from the enum and `buildTheme`, plus the `Look.of(context).terminal` checks.
@@ -96,13 +96,13 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   save/delete, and keeps deleted records as tombstones. A sync sends dirty records (pages before
   notebooks), then takes newer ones (later change wins). Runs at start, 1.5 s after a change,
   every 30 s and on resume. `remoteChanges` lets an open notebook reload pages/notebook (skipped
-  while it has unsaved edits; clears undo). No server (ping isn't `{"app":"class_notes"}`) →
+  while it has unsaved edits; clears undo). No server (ping isn't `{"app":"notebooks"}`) →
   `SyncState.unavailable` and the cloud icon is hidden.
 - `server/`: separate Dart package, no dependencies (`dart:io` only). Serves `--web` and the API
   under `/api/` (ping, manifest, GET/PUT `rec/<kind>/<id>`, 409 if the stored copy is newer,
   POST `ai`),
   storing `<data>/<kind>/<id>.json`. Binds 127.0.0.1 by default; meant for `tailscale serve`.
-  `tool/bundle.sh` builds `dist/class-notes` (executable + web + run.sh). `web/sw.js` skips `/api/`.
+  `tool/bundle.sh` builds `dist/notebooks` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
 - `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
@@ -110,6 +110,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
 
 ## Gotchas
+
+- The app was renamed from "Class Notes" to "Notebooks" on 2026-12-11 (package `notebooks`,
+  server `notebooks_server`, ping/backup id `"notebooks"`). Backups saying `"class_notes"` still
+  import; `web/index.html` also reads the old `classNotesUi` key; `web/sw.js` deletes caches
+  under other names. The hive box names never had the old name, so saved notes were untouched.
 
 - Material is imported as `package:material_ui/material_ui.dart` (this Flutter version split it
   out), not `package:flutter/material.dart`.
@@ -148,9 +153,9 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
 2. Self-hosted on the user's own server over Tailscale (deployed and working 2026-12-11; host
    details are in Claude's local project memory, not in this public repo). Built with
    `tool/bundle.sh arm64`, run by a systemd user service with linger, shared with HTTPS by
-   `tailscale serve --bg 8780`. Update: rebuild, `rsync -a --delete dist/class-notes/
-   <server>:~/class-notes/` (scp fails: the running executable can't be overwritten), then
-   `systemctl --user restart class-notes`. Ask before running anything on the server.
+   `tailscale serve --bg 8780`. Update: rebuild, `rsync -a --delete dist/notebooks/
+   <server>:~/notebooks/` (scp fails: the running executable can't be overwritten), then
+   `systemctl --user restart notebooks`. Ask before running anything on the server.
 3. Added 2026-12-11 and tested in desktop Chrome (with synthetic touch events for swipe and
    pinch): zoom, horizontal page swiping, the one-row toolbar. Not yet tested on the iPad.
    Testing tip: synthetic `PointerEvent`s on `flutter-view` need clientX/Y multiplied by
@@ -175,11 +180,11 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    question; at most `aiMaxPictures` = 8 newest are sent). The toolbar ✦ button opens the card
    for the page in view. Claude is connected through
    the server: `lib/ai_server.dart` (`ServerAiHelper`: pings for `"ai": true`, POSTs
-   `/api/ai`; falls back to `PlaceholderAiHelper` when not served by the Class Notes server)
+   `/api/ai`; falls back to `PlaceholderAiHelper` when not served by the Notebooks server)
    and `server/bin/ai.dart` (`ClaudeProxy`: raw HTTP to the Messages API, `claude-opus-5-5`,
    adaptive thinking, effort `high`, `fallbacks: "default"` with beta
    `server-side-fallback-2026-07-01`, refusal / max_tokens / error handling, 2 retries on
-   429/5xx). The key comes from `ANTHROPIC_API_KEY` or `~/.config/class-notes/anthropic-key`
+   429/5xx). The key comes from `ANTHROPIC_API_KEY` or `~/.config/notebooks/anthropic-key`
    (`--ai-key-file`), read per request. `--anthropic-url` exists only for
    `test/ai_server_test.dart`, which runs the real server against a stand-in API. The user
    tried the first version (pop-up panel) on an integral with a real key: it worked well. The

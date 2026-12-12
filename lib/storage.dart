@@ -191,7 +191,7 @@ class NoteStore extends ChangeNotifier {
 
   String exportJson() {
     return jsonEncode({
-      'app': 'class_notes',
+      'app': 'notebooks',
       'version': 1,
       'exportedAt': DateTime.now().toIso8601String(),
       'notebooks': [
@@ -209,8 +209,10 @@ class NoteStore extends ChangeNotifier {
   static List<(Notebook, List<NotebookPage>)> parseBackup(String text) {
     try {
       final data = jsonDecode(text);
-      if (data is! Map || data['app'] != 'class_notes') {
-        throw const FormatException('Not a Class Notes backup');
+      // Backups from before the app was renamed say 'class_notes'.
+      if (data is! Map ||
+          (data['app'] != 'notebooks' && data['app'] != 'class_notes')) {
+        throw const FormatException('Not a Notebooks backup');
       }
       return [
         for (final raw in data['notebooks'] as List)

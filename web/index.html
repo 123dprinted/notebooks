@@ -35,7 +35,7 @@
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="Class Notes">
+  <meta name="apple-mobile-web-app-title" content="Notebooks">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#3F51B5">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -43,14 +43,17 @@
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>Class Notes</title>
+  <title>Notebooks</title>
   <style>html, body { background: #3F51B5; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }</style>
   <link rel="manifest" href="manifest.json">
   <script>
     // Match the loading screen to the look chosen in the app (saved by
     // rememberUiStyle in lib/web_files.dart).
     try {
-      if (localStorage.getItem('classNotesUi') === 'terminal') {
+      // classNotesUi: the key's name before the app was renamed.
+      const look = localStorage.getItem('notebooksUi') ||
+          localStorage.getItem('classNotesUi');
+      if (look === 'terminal') {
         document.documentElement.classList.add('terminal');
         document.querySelector('meta[name="theme-color"]').content = '#3B4252';
       }
@@ -123,7 +126,7 @@
         <path class="ink l3" pathLength="1" d="M40 170 c6 -12 9 -12 12 0 s6 10 10 -3 s7 -9 10 1 s7 8 12 -5"/>
       </svg>
     </div>
-    <h1>Class Notes</h1>
+    <h1>Notebooks</h1>
     <p id="splash-status">Loading…</p>
   </div>
   <!--
