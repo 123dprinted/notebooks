@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -56,5 +57,37 @@ void main() {
   test('instructions ask for plain-text math', () {
     expect(aiInstructions, contains('Unicode'));
     expect(aiQuickPrompts, contains('What\'s the next step?'));
+  });
+
+  test('a page\'s conversation is saved with the page', () {
+    final page = NotebookPage(
+      id: 'p',
+      chat: [
+        AiTurn.user(
+          'Next step?',
+          image: AiImage(
+            png: Uint8List.fromList([1, 2, 3]),
+            width: 4,
+            height: 2,
+          ),
+        ),
+        const AiTurn.assistant('Integrate by parts.'),
+      ],
+    );
+    final copy = NotebookPage.fromJson(
+      jsonDecode(jsonEncode(page.toJson())) as Map<String, dynamic>,
+    );
+    expect(
+      [for (final t in copy.chat) (t.fromUser, t.text)],
+      [(true, 'Next step?'), (false, 'Integrate by parts.')],
+    );
+    expect(copy.chat.first.image!.png, [1, 2, 3]);
+    expect(
+      (copy.chat.first.image!.width, copy.chat.first.image!.height),
+      (4, 2),
+    );
+    expect(copy.chat.last.image, isNull);
+    // Pages without a conversation are stored as before.
+    expect(NotebookPage(id: 'q').toJson().containsKey('ai'), isFalse);
   });
 }

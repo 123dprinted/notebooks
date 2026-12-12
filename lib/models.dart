@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
 
 /// Pages use a fixed coordinate space so strokes look the same at any
@@ -170,15 +172,21 @@ double _distanceToSegment(Offset p, Offset a, Offset b) {
 }
 
 class NotebookPage {
-  NotebookPage({required this.id, List<Stroke>? strokes})
-    : strokes = strokes ?? <Stroke>[];
+  NotebookPage({required this.id, List<Stroke>? strokes, List<AiTurn>? chat})
+    : strokes = strokes ?? <Stroke>[],
+      chat = chat ?? <AiTurn>[];
 
   final String id;
   final List<Stroke> strokes;
 
+  /// The page's conversation with the AI (Ask AI), oldest first. Saved and
+  /// synced with the page.
+  final List<AiTurn> chat;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'strokes': [for (final s in strokes) s.toJson()],
+    if (chat.isNotEmpty) 'ai': [for (final t in chat) t.toJson()],
   };
 
   factory NotebookPage.fromJson(Map<String, dynamic> json) => NotebookPage(
@@ -187,7 +195,57 @@ class NotebookPage {
       for (final s in json['strokes'] as List)
         Stroke.fromJson((s as Map).cast<String, dynamic>()),
     ],
+    chat: [
+      for (final t in json['ai'] as List? ?? const [])
+        AiTurn.fromJson((t as Map).cast<String, dynamic>()),
+    ],
   );
+}
+
+/// A picture of a selected part of a page, as PNG.
+class AiImage {
+  const AiImage({required this.png, required this.width, required this.height});
+
+  final Uint8List png;
+  final int width;
+  final int height;
+}
+
+/// One message in an Ask AI conversation. The student's messages can carry
+/// a picture of the selection they asked about.
+class AiTurn {
+  const AiTurn.user(this.text, {this.image}) : fromUser = true;
+  const AiTurn.assistant(this.text) : fromUser = false, image = null;
+
+  final bool fromUser;
+  final String text;
+  final AiImage? image;
+
+  Map<String, dynamic> toJson() => {
+    'u': fromUser,
+    't': text,
+    if (image case final img?) ...{
+      'img': base64Encode(img.png),
+      'w': img.width,
+      'h': img.height,
+    },
+  };
+
+  factory AiTurn.fromJson(Map<String, dynamic> json) {
+    final text = json['t'] as String? ?? '';
+    if (json['u'] != true) return AiTurn.assistant(text);
+    final img = json['img'];
+    return AiTurn.user(
+      text,
+      image: img is String
+          ? AiImage(
+              png: base64Decode(img),
+              width: (json['w'] as num?)?.toInt() ?? 1,
+              height: (json['h'] as num?)?.toInt() ?? 1,
+            )
+          : null,
+    );
+  }
 }
 
 class Notebook {

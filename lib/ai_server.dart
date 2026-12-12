@@ -84,13 +84,28 @@ class ServerAiHelper implements AiHelper {
   }
 }
 
+/// At most this many pictures are sent (the newest); older questions keep
+/// their text. A long conversation stays affordable and quick to send.
+const aiMaxPictures = 8;
+
 /// The body of `POST /api/ai`.
-Map<String, Object?> aiRequestJson(AiRequest request) => {
-  'instructions': request.instructions,
-  'image': base64Encode(request.image.png),
-  'history': [
-    for (final turn in request.history)
-      {'role': turn.fromUser ? 'user' : 'assistant', 'text': turn.text},
-  ],
-  'prompt': request.prompt,
-};
+Map<String, Object?> aiRequestJson(AiRequest request) {
+  var pictures = request.image == null ? 0 : 1;
+  final history = <Map<String, Object?>>[];
+  for (final turn in request.history.reversed) {
+    final image = turn.image;
+    final send = image != null && pictures < aiMaxPictures;
+    if (send) pictures++;
+    history.add({
+      'role': turn.fromUser ? 'user' : 'assistant',
+      'text': turn.text,
+      if (send) 'image': base64Encode(image.png),
+    });
+  }
+  return {
+    'instructions': request.instructions,
+    'history': history.reversed.toList(),
+    'prompt': request.prompt,
+    if (request.image case final image?) 'image': base64Encode(image.png),
+  };
+}

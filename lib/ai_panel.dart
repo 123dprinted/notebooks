@@ -1,195 +1,397 @@
+// The Ask AI card: a floating, draggable chat that stays open beside the
+// page while you keep writing, and shrinks to a bubble. Each page has its
+// own conversation ([AiChat]), saved and synced with the page. A new
+// selection is attached to the next question, so the AI sees your latest
+// work; questions without one are follow-ups.
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'ai.dart';
+import 'models.dart';
 
-/// Opens the Ask AI panel for an image of the selected area.
-Future<void> showAiPanel(
-  BuildContext context, {
-  required AiImage image,
-  required AiHelper ai,
-}) {
-  return showDialog<void>(
-    context: context,
-    builder: (_) => _AiPanel(image: image, ai: ai),
-  );
-}
+/// Claude's coral, for the Ask AI badge and bubble.
+const aiAccent = Color(0xFFD97757);
 
-class _AiPanel extends StatefulWidget {
-  const _AiPanel({required this.image, required this.ai});
+/// One page's conversation, and the question being written. Lives as long
+/// as the notebook is open, so a reply that arrives while the card is
+/// closed or showing another page still lands in the right place.
+class AiChat extends ChangeNotifier {
+  AiChat({required this.page, required this.ai, required this.onChanged});
 
-  final AiImage image;
+  final NotebookPage page;
   final AiHelper ai;
 
-  @override
-  State<_AiPanel> createState() => _AiPanelState();
-}
+  /// The conversation changed and the page should be saved.
+  final VoidCallback onChanged;
 
-class _AiPanelState extends State<_AiPanel> {
-  final _turns = <AiTurn>[];
-  final _input = TextEditingController();
-  final _scroll = ScrollController();
-  bool _busy = false;
-  String? _error;
+  /// The question being typed (kept per page).
+  final input = TextEditingController();
+
+  /// A new selection, sent with the next question.
+  AiImage? pending;
+  bool busy = false;
+  String? error;
+
+  /// A reply arrived that the card hasn't shown yet.
+  bool unread = false;
+
+  List<AiTurn> get turns => page.chat;
+
+  void attach(AiImage image) {
+    pending = image;
+    error = null;
+    notifyListeners();
+  }
+
+  void detach() {
+    pending = null;
+    notifyListeners();
+  }
+
+  Future<void> send(String text) async {
+    final prompt = text.trim();
+    if (prompt.isEmpty || busy) return;
+    final history = List<AiTurn>.of(page.chat);
+    final image = pending;
+    final question = AiTurn.user(prompt, image: image);
+    page.chat.add(question);
+    pending = null;
+    busy = true;
+    error = null;
+    input.clear();
+    notifyListeners();
+    onChanged();
+    try {
+      final answer = await ai.ask(
+        AiRequest(image: image, history: history, prompt: prompt),
+      );
+      page.chat.add(AiTurn.assistant(answer));
+      unread = true;
+    } catch (e) {
+      // Take the question back, so it can be sent again.
+      page.chat.remove(question);
+      pending ??= image;
+      if (!_disposed && input.text.isEmpty) input.text = prompt;
+      error = e is AiException
+          ? e.message
+          : 'Something went wrong. Try again in a moment.';
+    } finally {
+      busy = false;
+      onChanged();
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void clear() {
+    page.chat.clear();
+    error = null;
+    notifyListeners();
+    onChanged();
+  }
+
+  /// The page's conversation was replaced (e.g. by a newer copy synced from
+  /// another device).
+  void reloaded() {
+    if (!_disposed) notifyListeners();
+  }
+
+  bool _disposed = false;
 
   @override
   void dispose() {
-    _input.dispose();
+    _disposed = true;
+    input.dispose();
+    super.dispose();
+  }
+}
+
+/// The open card.
+class AiCard extends StatefulWidget {
+  const AiCard({
+    super.key,
+    required this.chat,
+    required this.pageNumber,
+    required this.maxHeight,
+    required this.onDrag,
+    required this.onMinimize,
+    required this.onClose,
+  });
+
+  final AiChat chat;
+  final int pageNumber;
+  final double maxHeight;
+  final ValueChanged<Offset> onDrag;
+  final VoidCallback onMinimize;
+  final VoidCallback onClose;
+
+  @override
+  State<AiCard> createState() => _AiCardState();
+}
+
+class _AiCardState extends State<AiCard> {
+  final _scroll = ScrollController();
+  int _shownTurns = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.chat.addListener(_changed);
+    _changed();
+  }
+
+  @override
+  void didUpdateWidget(AiCard old) {
+    super.didUpdateWidget(old);
+    if (old.chat != widget.chat) {
+      old.chat.removeListener(_changed);
+      widget.chat.addListener(_changed);
+      _shownTurns = -1;
+      _changed();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.chat.removeListener(_changed);
     _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _send(String text) async {
-    final prompt = text.trim();
-    if (prompt.isEmpty || _busy) return;
-    final history = List<AiTurn>.of(_turns);
-    setState(() {
-      _turns.add(AiTurn.user(prompt));
-      _busy = true;
-      _error = null;
-      _input.clear();
-    });
-    _scrollToEnd();
-    try {
-      final answer = await widget.ai.ask(
-        AiRequest(image: widget.image, history: history, prompt: prompt),
-      );
-      if (!mounted) return;
-      setState(() => _turns.add(AiTurn.assistant(answer)));
-    } catch (e) {
-      if (!mounted) return;
-      // Take the question back, so it can be sent again.
-      setState(() {
-        _turns.removeLast();
-        _input.text = prompt;
-        _error = e is AiException
-            ? e.message
-            : 'Something went wrong. Try again in a moment.';
+  void _changed() {
+    final chat = widget.chat;
+    chat.unread = false;
+    if (chat.turns.length != _shownTurns || chat.busy) {
+      _shownTurns = chat.turns.length;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) {
+          _scroll.animateTo(
+            _scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+          );
+        }
       });
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
-    _scrollToEnd();
+    if (mounted) setState(() {});
   }
 
-  void _scrollToEnd() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
-    });
+  Future<void> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Clear page ${widget.pageNumber}\'s conversation?'),
+        content: const Text('This can\'t be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) widget.chat.clear();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Dialog(
-      insetPadding: const EdgeInsets.all(24),
+    final chat = widget.chat;
+    final pending = chat.pending;
+    final cardShape = theme.cardTheme.shape;
+    return Material(
+      elevation: 10,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: cardShape is RoundedRectangleBorder
+            ? cardShape.borderRadius
+            : BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
-        // A fixed width (on screens wide enough), so the panel doesn't
-        // change size as the conversation grows.
-        constraints: const BoxConstraints(
-          minWidth: 620,
-          maxWidth: 620,
-          maxHeight: 760,
-        ),
+        constraints: BoxConstraints(maxHeight: widget.maxHeight),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
-              child: Row(
-                children: [
-                  Icon(Icons.auto_awesome, color: scheme.primary),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Ask ${widget.ai.name}',
-                    style: theme.textTheme.titleLarge,
-                  ),
-                  const SizedBox(width: 10),
-                  if (!widget.ai.isConnected)
-                    Chip(
-                      label: const Text('Not set up'),
-                      visualDensity: VisualDensity.compact,
-                      side: BorderSide(color: scheme.outline),
+            // Header: drag it to move the card.
+            GestureDetector(
+              onPanUpdate: (d) => widget.onDrag(d.delta),
+              child: Container(
+                color: scheme.surfaceContainerHigh,
+                padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 4),
+                    const Icon(Icons.auto_awesome, color: aiAccent, size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            chat.ai.name,
+                            style: theme.textTheme.titleMedium,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            'Page ${widget.pageNumber}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
+                    if (!chat.ai.isConnected)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Chip(
+                          label: const Text('Not set up'),
+                          visualDensity: VisualDensity.compact,
+                          side: BorderSide(color: scheme.outline),
+                        ),
+                      ),
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      icon: const Icon(Icons.more_vert),
+                      onSelected: (_) => _confirmClear(),
+                      itemBuilder: (context) => [
+                        PopupMenuItem(
+                          value: 'clear',
+                          enabled: chat.turns.isNotEmpty && !chat.busy,
+                          child: const Text('Clear conversation'),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      tooltip: 'Minimize',
+                      onPressed: widget.onMinimize,
+                      icon: const Icon(Icons.remove),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: widget.onClose,
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
               ),
             ),
             Flexible(
               child: ListView(
                 controller: _scroll,
                 shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                 children: [
-                  _Selection(image: widget.image),
-                  for (final turn in _turns) _Message(turn: turn),
-                  if (_busy)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                  if (_error case final error?)
+                  if (chat.turns.isEmpty && pending == null && !chat.busy)
                     Padding(
-                      padding: const EdgeInsets.only(top: 12),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'Select part of the page with the select tool and '
+                        'tap the ✦ badge to ask about it. Keep writing '
+                        'whenever you like; select again when you want '
+                        '${chat.ai.name} to see your new work.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  for (final turn in chat.turns) _Message(turn: turn),
+                  if (chat.busy)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 14),
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: 28,
+                          child: CircularProgressIndicator(strokeWidth: 3),
+                        ),
+                      ),
+                    ),
+                  if (chat.error case final error?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
                       child: Text(error, style: TextStyle(color: scheme.error)),
                     ),
                 ],
               ),
             ),
-            if (_turns.isEmpty)
+            if (pending != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                padding: const EdgeInsets.fromLTRB(14, 4, 6, 0),
+                child: Row(
+                  children: [
+                    _Picture(image: pending, maxHeight: 56, maxWidth: 110),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'New selection: sent with your next question',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove selection',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: chat.busy ? null : chat.detach,
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+            if (pending != null || chat.turns.isEmpty)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                child: Row(
                   children: [
                     for (final prompt in aiQuickPrompts)
-                      ActionChip(
-                        label: Text(prompt),
-                        side: BorderSide(color: scheme.outline),
-                        onPressed: _busy ? null : () => _send(prompt),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ActionChip(
+                          label: Text(prompt),
+                          side: BorderSide(color: scheme.outline),
+                          onPressed: chat.busy ? null : () => chat.send(prompt),
+                        ),
                       ),
                   ],
                 ),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 12, 16),
+              padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
               child: Row(
                 children: [
                   Expanded(
                     child: TextField(
-                      controller: _input,
-                      enabled: !_busy,
+                      controller: chat.input,
+                      enabled: !chat.busy,
                       minLines: 1,
                       maxLines: 4,
                       textInputAction: TextInputAction.send,
-                      onSubmitted: _send,
+                      onSubmitted: chat.send,
                       decoration: InputDecoration(
-                        hintText: _turns.isEmpty
+                        hintText: pending != null
                             ? 'Ask about your selection…'
+                            : chat.turns.isEmpty
+                            ? 'Ask a question…'
                             : 'Ask a follow-up…',
                         border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   IconButton.filled(
                     tooltip: 'Send',
-                    onPressed: _busy ? null : () => _send(_input.text),
+                    onPressed: chat.busy
+                        ? null
+                        : () => chat.send(chat.input.text),
                     icon: const Icon(Icons.send),
                   ),
                 ],
@@ -202,32 +404,115 @@ class _AiPanelState extends State<_AiPanel> {
   }
 }
 
-/// The selected area, as it will be sent.
-class _Selection extends StatelessWidget {
-  const _Selection({required this.image});
+/// The card, minimized: tap to open again, drag to move.
+class AiBubble extends StatelessWidget {
+  const AiBubble({
+    super.key,
+    required this.chat,
+    required this.onTap,
+    required this.onDrag,
+  });
+
+  static const size = 56.0;
+
+  final AiChat chat;
+  final VoidCallback onTap;
+  final ValueChanged<Offset> onDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: chat,
+      builder: (context, _) => GestureDetector(
+        onPanUpdate: (d) => onDrag(d.delta),
+        child: Tooltip(
+          message: chat.busy
+              ? '${chat.ai.name} is answering…'
+              : 'Open the ${chat.ai.name} chat',
+          child: SizedBox.square(
+            dimension: size,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Material(
+                    color: aiAccent,
+                    elevation: 8,
+                    shape: const CircleBorder(
+                      side: BorderSide(color: Colors.white, width: 2),
+                    ),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: onTap,
+                      child: const Icon(
+                        Icons.auto_awesome,
+                        color: Colors.white,
+                        size: 26,
+                      ),
+                    ),
+                  ),
+                ),
+                if (chat.busy)
+                  const Positioned.fill(
+                    child: IgnorePointer(
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                if (chat.unread && !chat.busy)
+                  Positioned(
+                    right: 2,
+                    top: 2,
+                    child: Container(
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.error,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A selection picture, ink on white.
+class _Picture extends StatelessWidget {
+  const _Picture({
+    required this.image,
+    required this.maxHeight,
+    required this.maxWidth,
+  });
 
   final AiImage image;
+  final double maxHeight;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxHeight: 220),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: scheme.outline),
-          borderRadius: BorderRadius.circular(4),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: AspectRatio(
-          aspectRatio: image.width / image.height,
-          child: Image.memory(
-            image.png,
-            fit: BoxFit.contain,
-            semanticLabel: 'Your selection',
-          ),
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxHeight, maxWidth: maxWidth),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: scheme.outline),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: AspectRatio(
+        aspectRatio: image.width / image.height,
+        child: Image.memory(
+          image.png,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          semanticLabel: 'Your selection',
         ),
       ),
     );
@@ -245,26 +530,32 @@ class _Message extends StatelessWidget {
     final scheme = theme.colorScheme;
     final mine = turn.fromUser;
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Align(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-            decoration: BoxDecoration(
-              color: mine
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: mine
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          if (turn.image case final image?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: _Picture(image: image, maxHeight: 140, maxWidth: 300),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 330),
+            child: Container(
+              padding: EdgeInsets.fromLTRB(12, 8, mine ? 12 : 4, 8),
+              decoration: BoxDecoration(
+                color: mine
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Flexible(
                     child: SelectableText(
                       turn.text,
                       style: theme.textTheme.bodyLarge?.copyWith(
@@ -274,24 +565,24 @@ class _Message extends StatelessWidget {
                       ),
                     ),
                   ),
-                ),
-                if (!mine)
-                  IconButton(
-                    tooltip: 'Copy',
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 18,
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: turn.text));
-                      ScaffoldMessenger.maybeOf(
-                        context,
-                      )?.showSnackBar(const SnackBar(content: Text('Copied')));
-                    },
-                    icon: const Icon(Icons.copy),
-                  ),
-              ],
+                  if (!mine)
+                    IconButton(
+                      tooltip: 'Copy',
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 16,
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: turn.text));
+                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                          const SnackBar(content: Text('Copied')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy),
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

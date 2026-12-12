@@ -4,11 +4,13 @@
 //
 // Request body (from the app's ServerAiHelper):
 //   {"instructions": system prompt,
-//    "image": base64 PNG of the selection,
-//    "history": [{"role": "user" | "assistant", "text": ...}, ...],
-//    "prompt": the new question}
-// The image goes with the conversation's first question, so a follow-up
-// sends the same image again; the conversation is short, so that's fine.
+//    "history": [{"role": "user" | "assistant", "text": ...,
+//                 "image": base64 PNG (optional, user turns)}, ...],
+//    "prompt": the new question,
+//    "image": base64 PNG of a new selection (optional)}
+// A conversation belongs to one notebook page; the student sends a new
+// picture whenever they want Claude to see their latest work. Each picture
+// goes in front of the question it came with.
 
 import 'dart:async';
 import 'dart:convert';
@@ -22,7 +24,8 @@ const aiNotSetUp =
     '(see "Ask AI" in the README).';
 
 const _maxImageChars = 12 * 1024 * 1024;
-const _maxTurns = 60;
+const _maxTurns = 200;
+const _maxPictures = 20;
 const _maxText = 20000;
 
 class ClaudeProxy {
@@ -90,13 +93,9 @@ class ClaudeProxy {
   /// The Messages API request, or null if [body] isn't a valid question.
   Map<String, Object?>? _buildRequest(Object? body) {
     if (body is! Map) return null;
-    final image = body['image'];
     final prompt = body['prompt'];
     final instructions = body['instructions'];
     final history = body['history'];
-    if (image is! String || image.isEmpty || image.length > _maxImageChars) {
-      return null;
-    }
     if (prompt is! String ||
         prompt.trim().isEmpty ||
         prompt.length > _maxText) {
@@ -106,19 +105,30 @@ class ClaudeProxy {
     if (history is! List || history.length > _maxTurns) return null;
 
     // The conversation must alternate, starting with the student.
-    final turns = <(String, String)>[];
+    final turns = <(String, String, String?)>[];
+    var pictures = 0;
     for (final turn in [
       ...history,
-      {'role': 'user', 'text': prompt},
+      {'role': 'user', 'text': prompt, 'image': body['image']},
     ]) {
       if (turn is! Map) return null;
       final role = turn['role'];
       final text = turn['text'];
+      final image = turn['image'];
       final expected = turns.length.isEven ? 'user' : 'assistant';
       if (role != expected || text is! String || text.length > _maxText) {
         return null;
       }
-      turns.add((role as String, text));
+      if (image != null) {
+        if (role != 'user' ||
+            image is! String ||
+            image.isEmpty ||
+            image.length > _maxImageChars ||
+            ++pictures > _maxPictures) {
+          return null;
+        }
+      }
+      turns.add((role as String, text, image as String?));
     }
 
     return {
@@ -132,11 +142,11 @@ class ClaudeProxy {
       'fallbacks': 'default',
       if (instructions.isNotEmpty) 'system': instructions,
       'messages': [
-        for (final (i, (role, text)) in turns.indexed)
+        for (final (role, text, image) in turns)
           {
             'role': role,
             'content': [
-              if (i == 0)
+              if (image != null)
                 {
                   'type': 'image',
                   'source': {

@@ -137,9 +137,18 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    `_AskAiBadge` on the box's top-left corner, placed by `PageCanvas.selectionBadge` outside the
    canvas `Listener` so tapping it doesn't start a new selection; it's a sparkle icon, not the
    trademarked Claude logo, which the user can swap in as an asset), `renderSelection` (ink on
-   white, no paper lines, ≤1568 px long edge, up to 4× upscale), the panel `lib/ai_panel.dart`,
-   and in `lib/ai.dart` the `AiHelper` interface, `AiRequest` and the `aiInstructions` system
-   prompt (asks for plain-Unicode math since replies are plain text). Claude is connected through
+   white, no paper lines, ≤1568 px long edge, up to 4× upscale), and in `lib/ai.dart` the
+   `AiHelper` interface, `AiRequest` and the `aiInstructions` system
+   prompt (asks for plain-Unicode math since replies are plain text). Working alongside the AI
+   (2026-12-11, the user's choices): `lib/ai_panel.dart` is a floating, draggable card
+   (`AiCard`; minimizes to `AiBubble`, which shows a spinner / unread dot), placed by
+   `_aiOverlay` outside the page `Listener` so touching it never draws. One conversation per page
+   (`AiChat`, kept in `_chats` while the notebook is open), stored in `NotebookPage.chat`
+   (`AiTurn`s, JSON key `ai`, user turns may carry a base64 PNG), so it saves and syncs with the
+   page. Tapping the badge attaches the selection to the next question, opens the card and
+   returns to the pen; selecting again shows the AI new work (each picture goes with its
+   question; at most `aiMaxPictures` = 8 newest are sent). The toolbar ✦ button opens the card
+   for the page in view. Claude is connected through
    the server: `lib/ai_server.dart` (`ServerAiHelper`: pings for `"ai": true`, POSTs
    `/api/ai`; falls back to `PlaceholderAiHelper` when not served by the Class Notes server)
    and `server/bin/ai.dart` (`ClaudeProxy`: raw HTTP to the Messages API, `claude-opus-5-5`,
@@ -147,5 +156,6 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    `server-side-fallback-2026-07-01`, refusal / max_tokens / error handling, 2 retries on
    429/5xx). The key comes from `ANTHROPIC_API_KEY` or `~/.config/class-notes/anthropic-key`
    (`--ai-key-file`), read per request. `--anthropic-url` exists only for
-   `test/ai_server_test.dart`, which runs the real server against a stand-in API. Not yet tried
-   with a real key or on real handwriting.
+   `test/ai_server_test.dart`, which runs the real server against a stand-in API. The user
+   tried the first version (pop-up panel) on an integral with a real key: it worked well. The
+   floating card was tested in desktop Chrome only.

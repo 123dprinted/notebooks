@@ -32,6 +32,12 @@ final image = AiImage(
   height: 5,
 );
 
+final newWork = AiImage(
+  png: Uint8List.fromList([137, 80, 78, 71, 9, 9]),
+  width: 20,
+  height: 8,
+);
+
 Map<String, Object?> message(String text, {String stop = 'end_turn'}) => {
   'type': 'message',
   'role': 'assistant',
@@ -121,10 +127,10 @@ void main() {
       reply = (200, message('Next, integrate x² to get x³/3.'));
       final answer = await ai.ask(
         AiRequest(
-          image: image,
-          history: const [
-            AiTurn.user('What is this?'),
-            AiTurn.assistant('An integral.'),
+          image: newWork,
+          history: [
+            AiTurn.user('What is this?', image: image),
+            const AiTurn.assistant('An integral.'),
           ],
           prompt: 'What\'s the next step?',
         ),
@@ -154,10 +160,13 @@ void main() {
         base64Encode(image.png),
       );
       expect((first[1] as Map)['text'], 'What is this?');
+      // The new selection goes with the new question.
+      final last = (messages[2] as Map)['content'] as List;
       expect(
-        (((messages[2] as Map)['content'] as List).single as Map)['text'],
-        'What\'s the next step?',
+        ((last[0] as Map)['source'] as Map)['data'],
+        base64Encode(newWork.png),
       );
+      expect((last[1] as Map)['text'], 'What\'s the next step?');
     },
   );
 
@@ -207,5 +216,45 @@ void main() {
     );
     expect(answer, startsWith('Step one is'));
     expect(answer, contains('cut off'));
+  });
+
+  test('a follow-up without a new selection sends no new picture', () async {
+    final ai = ServerAiHelper(baseUri: base);
+    reply = (200, message('Yes.'));
+    await ai.ask(
+      AiRequest(
+        history: [
+          AiTurn.user('Check this', image: image),
+          const AiTurn.assistant('Looks right.'),
+        ],
+        prompt: 'Even the sign?',
+      ),
+    );
+    final messages = received.last.$2['messages'] as List;
+    final last = (messages[2] as Map)['content'] as List;
+    expect([for (final b in last) (b as Map)['type']], ['text']);
+  });
+
+  test('only the newest pictures are sent', () {
+    final json = aiRequestJson(
+      AiRequest(
+        image: newWork,
+        history: [
+          for (var i = 0; i < 10; i++) ...[
+            AiTurn.user('q$i', image: image),
+            AiTurn.assistant('a$i'),
+          ],
+        ],
+        prompt: 'now?',
+      ),
+    );
+    final history = json['history'] as List;
+    final withPictures = [
+      for (final t in history)
+        if ((t as Map).containsKey('image')) t['text'],
+    ];
+    // The new selection plus the 7 newest earlier ones.
+    expect(withPictures, ['q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9']);
+    expect(json['image'], base64Encode(newWork.png));
   });
 }

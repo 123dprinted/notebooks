@@ -94,6 +94,19 @@ class _NotebookScreenState extends State<NotebookScreen>
   /// The area picked with the select tool, to ask AI about.
   ({PageModel model, Rect rect})? _selection;
   bool _capturing = false;
+
+  /// The tool to go back to after asking about a selection.
+  Tool _drawTool = Tool.pen;
+
+  /// Each page's Ask AI conversation, made when first needed.
+  final _chats = <String, AiChat>{};
+
+  /// The page whose conversation the AI card shows; null when it is closed.
+  String? _chatPageId;
+  bool _chatMinimized = false;
+
+  /// The card's top-left corner; null until it is first placed or moved.
+  Offset? _chatPos;
   late int _color;
   late List<int> _colorHistory;
   late double _width;
@@ -137,6 +150,9 @@ class _NotebookScreenState extends State<NotebookScreen>
     _vScroll.dispose();
     for (final p in _pages) {
       p.dispose();
+    }
+    for (final chat in _chats.values) {
+      chat.dispose();
     }
     super.dispose();
   }
@@ -185,6 +201,12 @@ class _NotebookScreenState extends State<NotebookScreen>
       model.page.strokes
         ..clear()
         ..addAll(fresh.strokes);
+      if (_chats[id]?.busy != true) {
+        model.page.chat
+          ..clear()
+          ..addAll(fresh.chat);
+        _chats[id]?.reloaded();
+      }
       model.changed();
       setState(_history.clear);
     } else if (id == _notebook.id && !_notebookDirty) {
@@ -653,7 +675,10 @@ class _NotebookScreenState extends State<NotebookScreen>
   void _setTool(Tool tool) {
     setState(() {
       _tool = tool;
-      if (tool != Tool.select) _selection = null;
+      if (tool != Tool.select) {
+        _selection = null;
+        _drawTool = tool;
+      }
     });
   }
 
@@ -664,6 +689,8 @@ class _NotebookScreenState extends State<NotebookScreen>
     return _pages.contains(selection.model) ? selection : null;
   }
 
+  /// Attaches the selection to its page's conversation, opens the AI card
+  /// there, and goes back to writing: select again to show the AI new work.
   Future<void> _askAi() async {
     final selection = _activeSelection;
     if (selection == null || _capturing) return;
@@ -671,8 +698,14 @@ class _NotebookScreenState extends State<NotebookScreen>
     try {
       final image = await renderSelection(selection.model.page, selection.rect);
       if (!mounted) return;
-      setState(() => _capturing = false);
-      await showAiPanel(context, image: image, ai: widget.ai);
+      _chatFor(selection.model).attach(image);
+      setState(() {
+        _capturing = false;
+        _chatPageId = selection.model.page.id;
+        _chatMinimized = false;
+        _selection = null;
+        _tool = _drawTool;
+      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -681,6 +714,104 @@ class _NotebookScreenState extends State<NotebookScreen>
     } finally {
       if (mounted && _capturing) setState(() => _capturing = false);
     }
+  }
+
+  AiChat _chatFor(PageModel model) {
+    final id = model.page.id;
+    final page = model.page;
+    final store = _store;
+    return _chats.putIfAbsent(
+      id,
+      () => AiChat(
+        page: page,
+        ai: widget.ai,
+        onChanged: () {
+          final m = mounted ? _modelFor(id) : null;
+          if (m != null) {
+            _markDirty(m);
+          } else if (!mounted && !_deletedElsewhere) {
+            // A reply arrived after the notebook was closed: save it into
+            // the stored page, keeping any newer strokes there.
+            final fresh = store.loadPage(id);
+            fresh.chat
+              ..clear()
+              ..addAll(page.chat);
+            store.savePage(fresh);
+          }
+        },
+      ),
+    );
+  }
+
+  /// The index of the page nearest the middle of the window.
+  int get _pageInView {
+    if (!_hScroll.hasClients || _pages.isEmpty) return 0;
+    final x = _hScroll.offset;
+    var best = 0;
+    for (var i = 1; i < _pages.length; i++) {
+      if ((_pageOffset(i) - x).abs() < (_pageOffset(best) - x).abs()) best = i;
+    }
+    return best;
+  }
+
+  /// Opens the AI card for the page in view, or closes it if it is showing.
+  void _toggleChat() {
+    final id = _pages[_pageInView].page.id;
+    setState(() {
+      if (_chatPageId == id && !_chatMinimized) {
+        _chatPageId = null;
+      } else {
+        _chatPageId = id;
+        _chatMinimized = false;
+      }
+    });
+  }
+
+  /// The AI card (or its bubble), floating over the pages.
+  List<Widget> _aiOverlay() {
+    final id = _chatPageId;
+    final model = id == null ? null : _modelFor(id);
+    if (model == null || _viewport == Size.zero) return const [];
+    final chat = _chatFor(model);
+    const margin = 8.0;
+    final w = math.min(400.0, _viewport.width - 2 * margin);
+    final start = _chatPos ?? Offset(_viewport.width - w - 16, 16);
+    final pos = Offset(
+      start.dx.clamp(margin, math.max(margin, _viewport.width - w - margin)),
+      start.dy.clamp(margin, math.max(margin, _viewport.height - 220 - margin)),
+    );
+    // Keep the clamped place, and add up every move (several can arrive
+    // before the next frame).
+    _chatPos = pos;
+    void drag(Offset delta) => setState(() => _chatPos = _chatPos! + delta);
+    if (_chatMinimized) {
+      return [
+        Positioned(
+          left: pos.dx + w - AiBubble.size,
+          top: pos.dy,
+          child: AiBubble(
+            chat: chat,
+            onTap: () => setState(() => _chatMinimized = false),
+            onDrag: drag,
+          ),
+        ),
+      ];
+    }
+    return [
+      Positioned(
+        left: pos.dx,
+        top: pos.dy,
+        width: w,
+        child: AiCard(
+          chat: chat,
+          pageNumber: _pages.indexOf(model) + 1,
+          maxHeight: math.max(200, _viewport.height - pos.dy - margin),
+          onDrag: drag,
+          onMinimize: () => setState(() => _chatMinimized = true),
+          onClose: () => setState(() => _chatPageId = null),
+        ),
+      ),
+    ];
   }
 
   void _toggleFingerDraws() {
@@ -739,6 +870,13 @@ class _NotebookScreenState extends State<NotebookScreen>
             isSelected: _tool == Tool.select,
             onPressed: () => _setTool(Tool.select),
             icon: const Icon(Icons.highlight_alt),
+            style: _selectedStyle(scheme),
+          ),
+          IconButton(
+            tooltip: '${widget.ai.name} chat for this page',
+            isSelected: _chatPageId != null && !_chatMinimized,
+            onPressed: _pages.isEmpty ? null : _toggleChat,
+            icon: const Icon(Icons.auto_awesome),
             style: _selectedStyle(scheme),
           ),
           _ColorPicker(
@@ -805,7 +943,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       body: LayoutBuilder(
         builder: (context, constraints) {
           _viewport = constraints.biggest;
-          return Listener(
+          final listener = Listener(
             onPointerDown: _pointerDown,
             onPointerMove: _pointerMove,
             onPointerUp: _pointerUp,
@@ -823,6 +961,14 @@ class _NotebookScreenState extends State<NotebookScreen>
                   ),
               ],
             ),
+          );
+          // The AI card sits outside the page listener, so touching it
+          // never draws, scrolls or zooms.
+          return Stack(
+            children: [
+              Positioned.fill(child: listener),
+              ..._aiOverlay(),
+            ],
           );
         },
       ),
@@ -1123,9 +1269,6 @@ class _SelectHint extends StatelessWidget {
   }
 }
 
-/// Claude's coral, for the Ask AI badge.
-const _aiBadgeColor = Color(0xFFD97757);
-
 /// The Ask AI button, hovering over the selection's top-left corner.
 class _AskAiBadge extends StatelessWidget {
   const _AskAiBadge({required this.busy, required this.onPressed});
@@ -1138,7 +1281,7 @@ class _AskAiBadge extends StatelessWidget {
     return Tooltip(
       message: 'Ask AI about this',
       child: Material(
-        color: _aiBadgeColor,
+        color: aiAccent,
         shape: const CircleBorder(
           side: BorderSide(color: Colors.white, width: 2),
         ),

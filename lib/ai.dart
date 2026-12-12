@@ -4,45 +4,29 @@
 // example a local llama.cpp model) would be another [AiHelper], passed in
 // `main.dart`; the panel (`ai_panel.dart`) and select tool needn't change.
 
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'models.dart';
+
+export 'models.dart' show AiImage, AiTurn;
 import 'painting.dart';
 
-/// A picture of the selected part of a page, as PNG.
-class AiImage {
-  const AiImage({required this.png, required this.width, required this.height});
-
-  final Uint8List png;
-  final int width;
-  final int height;
-}
-
-/// One message in an Ask AI conversation.
-class AiTurn {
-  const AiTurn.user(this.text) : fromUser = true;
-  const AiTurn.assistant(this.text) : fromUser = false;
-
-  final bool fromUser;
-  final String text;
-}
-
-/// Everything an AI needs to answer: the selected image, the conversation
-/// so far, the new question, and standing instructions. A typical client
-/// sends [instructions] as the system prompt, then one user message with
-/// [image] plus the first question, then [history] and [prompt].
+/// Everything an AI needs to answer: the conversation so far (the page's
+/// earlier questions, with their pictures, and answers), the new question,
+/// a new picture if the student selected something, and standing
+/// instructions (the system prompt).
 class AiRequest {
   const AiRequest({
-    required this.image,
+    this.image,
     required this.history,
     required this.prompt,
     this.instructions = aiInstructions,
   });
 
-  final AiImage image;
+  /// A new selection to ask about, or null for a follow-up.
+  final AiImage? image;
 
-  /// Earlier questions and answers about this image, oldest first.
+  /// Earlier questions and answers on this page, oldest first.
   final List<AiTurn> history;
   final String prompt;
   final String instructions;
@@ -82,10 +66,13 @@ class PlaceholderAiHelper implements AiHelper {
   @override
   Future<String> ask(AiRequest request) async {
     await Future<void>.delayed(const Duration(milliseconds: 600));
-    final kb = (request.image.png.length / 1024).toStringAsFixed(0);
+    final image = request.image;
+    final pictures =
+        request.history.where((t) => t.image != null).length +
+        (image == null ? 0 : 1);
     return 'AI isn\'t connected yet, so here is what would have been sent:\n'
-        '• your selection as a ${request.image.width} × '
-        '${request.image.height} px image ($kb KB)\n'
+        '${image == null ? '• no new selection' : '• your selection as a ${image.width} × ${image.height} px image (${(image.png.length / 1024).toStringAsFixed(0)} KB)'}\n'
+        '• $pictures picture${pictures == 1 ? '' : 's'} in all\n'
         '• ${request.history.length} earlier message'
         '${request.history.length == 1 ? '' : 's'}\n'
         '• your question: "${request.prompt}"';
@@ -103,9 +90,12 @@ const aiQuickPrompts = [
 /// Standing instructions (system prompt) for whatever AI is connected.
 const aiInstructions = '''
 You are a patient tutor helping a student with their handwritten class notes.
-The image shows part of a notebook page that the student selected; it may
+Each image shows part of a notebook page that the student selected; it may
 contain handwriting, math, diagrams or a mix. Read it carefully first. If
-something is unreadable, say what you can't read rather than guessing.
+something is unreadable, say what you can't read rather than guessing. The
+conversation belongs to one page: the student keeps working between
+questions and sends a new picture when they want you to see their latest
+work, so the newest picture shows where they are now.
 
 Help the student learn rather than doing the work for them. When they ask
 for the next step, give only that step and a short reason. When they ask

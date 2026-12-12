@@ -19,8 +19,9 @@ Screen) and works offline.
 - Notes are saved on the device (IndexedDB); backup export and import as a file
 - Optional sync through your own server (below): notes on every device, still works offline
 - Two looks, switched from the palette button: Classic, and a dark Terminal look
-- Select an area and ask Claude about it (next step, check my work, hint, explain), through your
-  own server (see [Ask AI](#ask-ai-claude))
+- Ask Claude about part of a page (next step, check my work, hint, explain) in a floating chat
+  that stays open while you write; each page keeps its own conversation, saved and synced, and
+  you select again whenever Claude should see your new work (see [Ask AI](#ask-ai-claude))
 
 ## Build and run
 
@@ -73,7 +74,9 @@ then restart `run.sh`; the data folder is kept. Back up
 ## Ask AI (Claude)
 
 Select an area of a page with the select tool, tap the badge on its corner, and ask Claude about
-it. The app sends a picture of the selection (ink on white) to its own server, which passes it to
+it in the floating card. Keep writing with the card open (drag it aside or minimize it to a
+bubble); when you want help again, select your new work and ask. Each page keeps its own
+conversation, saved and synced with the page. The app sends a picture of the selection (ink on white) to its own server, which passes it to
 the [Claude API](https://platform.claude.com) and sends the answer back. The API key stays on the
 server and never reaches the iPad. Answers come from Claude Opus 5.5. If its safety checks decline
 a question, the API retries it on a fallback model that Anthropic picks (the
