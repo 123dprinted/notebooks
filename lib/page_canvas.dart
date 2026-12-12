@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -35,6 +36,24 @@ class ToolSettings {
   /// In page units. The notebook shrinks it when zoomed in, so the eraser
   /// stays the same size on screen.
   final double eraserRadius;
+}
+
+/// What happens when the pen is held still on a page: the tool menu opens
+/// at [start], follows the pen with [move] (slide onto a button) and gets
+/// [end] when the pen lifts (null if the touch was cancelled). Positions
+/// are global.
+class PenHold {
+  const PenHold({required this.start, required this.move, required this.end});
+
+  final ValueChanged<Offset> start;
+  final ValueChanged<Offset> move;
+  final ValueChanged<Offset?> end;
+
+  /// How long the pen must stay put before the menu opens.
+  static const delay = Duration(milliseconds: 350);
+
+  /// How far (logical px) the pen may wander and still count as held.
+  static const slop = 8.0;
 }
 
 /// A page plus a way to tell painters it changed.
@@ -99,6 +118,7 @@ class PageCanvas extends StatefulWidget {
     this.selection,
     this.onSelect,
     this.selectionBadge,
+    this.hold,
   });
 
   final PageModel model;
@@ -123,6 +143,9 @@ class PageCanvas extends StatefulWidget {
   /// doesn't start a new selection.
   final Widget? selectionBadge;
 
+  /// Holding the pen still opens the tool menu through this.
+  final PenHold? hold;
+
   /// The badge's size; it is centered on the corner, kept on the page.
   static const badgeSize = 44.0;
 
@@ -144,6 +167,15 @@ class _PageCanvasState extends State<PageCanvas> {
 
   /// Where the current select drag began.
   Offset? _selectStart;
+
+  /// Runs while the pen is held still after touching down.
+  Timer? _holdTimer;
+  Offset? _downAt;
+  Offset? _lastAt;
+
+  /// True once a hold opened the tool menu: the rest of this touch goes to
+  /// the menu.
+  bool _holding = false;
 
   @override
   void initState() {
@@ -169,6 +201,7 @@ class _PageCanvasState extends State<PageCanvas> {
   @override
   void dispose() {
     widget.pinching.removeListener(_onPinching);
+    _holdTimer?.cancel();
     _live.dispose();
     super.dispose();
   }
@@ -228,6 +261,10 @@ class _PageCanvasState extends State<PageCanvas> {
     _pointer = e.pointer;
     _pointerKind = e.kind;
     widget.penDown.value = true;
+    _downAt = _lastAt = e.position;
+    if (widget.hold != null) {
+      _holdTimer = Timer(PenHold.delay, _startHold);
+    }
     final pos = _toPage(e.localPosition);
     final eraser =
         widget.settings.tool == Tool.eraser ||
@@ -258,6 +295,18 @@ class _PageCanvasState extends State<PageCanvas> {
 
   void _move(PointerMoveEvent e) {
     if (e.pointer != _pointer) return;
+    _lastAt = e.position;
+    if (_holding) {
+      widget.hold?.move(e.position);
+      return;
+    }
+    final downAt = _downAt;
+    if (_holdTimer != null &&
+        downAt != null &&
+        (e.position - downAt).distance > PenHold.slop) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+    }
     final pos = _toPage(e.localPosition);
     if (_activeTool == Tool.eraser) {
       _eraseTo(pos);
@@ -297,11 +346,49 @@ class _PageCanvasState extends State<PageCanvas> {
     }
   }
 
+  /// The pen stayed put: undo what the touch did so far (a dot, a bit of
+  /// erasing, a tiny box) and open the tool menu.
+  void _startHold() {
+    _holdTimer = null;
+    final at = _lastAt;
+    if (_pointer == null || at == null) return;
+    switch (_activeTool) {
+      case Tool.eraser:
+        final before = _eraseBefore;
+        if (_erasedAny && before != null) {
+          widget.model.page.strokes
+            ..clear()
+            ..addAll(before);
+          widget.model.changed();
+        }
+        _eraseBefore = null;
+        _erasedAny = false;
+        _lastErase = null;
+        _live.eraser = null;
+      case Tool.select:
+        _live.selecting = null;
+        _selectStart = null;
+      case Tool.pen || null:
+        _live.stroke = null;
+    }
+    _activeTool = null;
+    _holding = true;
+    _live.update();
+    widget.hold?.start(at);
+  }
+
   void _finish(int pointer, {required bool cancelled}) {
     if (pointer != _pointer) return;
     _pointer = null;
     _pointerKind = null;
     widget.penDown.value = false;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    if (_holding) {
+      _holding = false;
+      widget.hold?.end(cancelled ? null : _lastAt);
+      return;
+    }
     if (_activeTool == Tool.select) {
       final rect = _live.selecting;
       _live.selecting = null;
@@ -355,7 +442,10 @@ class _PageCanvasState extends State<PageCanvas> {
           behavior: HitTestBehavior.opaque,
           onPointerDown: _down,
           onPointerMove: _move,
-          onPointerUp: (e) => _finish(e.pointer, cancelled: false),
+          onPointerUp: (e) {
+            if (e.pointer == _pointer) _lastAt = e.position;
+            _finish(e.pointer, cancelled: false);
+          },
           onPointerCancel: (e) => _finish(e.pointer, cancelled: true),
           child: Stack(
             fit: StackFit.expand,

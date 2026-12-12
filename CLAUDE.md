@@ -36,11 +36,21 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
-- `lib/notebook_screen.dart`: one-row toolbar in the app bar (pen, eraser, color wheel menu
-  with brightness bar and "Recent" colors (setting `colorHistory`, comma-separated ARGB ints, saved
-  when the menu closes), width slider menu (with the eraser selected it is the eraser size
-  slider instead: setting `eraserSize`, radius in page units at 100% zoom, 4–60, divided by
-  zoom so it stays the same size on screen), fingers toggle, zoom −/%/+, undo/redo), debounced autosave (600 ms, plus on
+- `lib/radial_menu.dart`: the tool menu ring (`RadialMenu`, `RadialItem`, `radialHit`:
+  buttons clockwise from the top). Added 2026-12-11, replacing the toolbar.
+- `lib/notebook_screen.dart`: the tool menu (the user's choices, 2026-12-11): holding the pen
+  still for 0.35 s (`PenHold.delay`, within `PenHold.slop` = 8 px) opens a ring around it;
+  `PageCanvas` undoes what the touch did (dot, erasing, box) and forwards the rest of the touch
+  to `_menuTrack`/`_menuRelease`. Slide onto a button and lift to pick it; lift without moving
+  and the menu stays open for tapping; lift far outside to close. Ring: pen, eraser, select,
+  redo, More, undo, size, color (`_menuItems`, `_MenuView`); More shows extras: AI chat,
+  fingers toggle, zoom in / reset / out. Undo, redo and zoom keep the menu open. Color and size
+  open `_ColorPanel` / `_SizePanel` in place. The app bar keeps only the title and a button
+  showing the current tool, which opens the menu (for mouse use). The color panel is a wheel
+  with a brightness bar and "Recent" colors (setting `colorHistory`, comma-separated ARGB ints,
+  saved when the panel closes); the size panel is the line width slider, or with the eraser
+  selected the eraser size slider (setting `eraserSize`, radius in page units at 100% zoom,
+  4–60, divided by zoom so it stays the same size on screen). Debounced autosave (600 ms, plus on
   app hide). Pages sit side by side in a horizontal `ListView` (inside a vertical scroll view);
   `_PageSnapPhysics` flips one page on a quick swipe (over `_flipVelocity`) while a page fits
   the window (`_flipTarget`). A flip moves exactly one page from where the drag began

@@ -11,6 +11,7 @@ import 'editing.dart';
 import 'models.dart';
 import 'page_canvas.dart';
 import 'painting.dart';
+import 'radial_menu.dart';
 import 'storage.dart';
 
 /// The starting "Recent" colors, before you've picked any of your own.
@@ -49,6 +50,10 @@ const double _labelHeight = 48; // the "Page 1 of 3" row under a page
 /// pan's usual lift-off speed, so ending a pan doesn't flip.
 const double _flipVelocity = 700;
 const double _pinchSlop = 16; // finger travel before a pinch takes effect
+
+/// What the tool menu shows: the ring of everyday tools, the ring of
+/// extras, or the color or size panel.
+enum _MenuView { tools, extras, color, size }
 
 class NotebookScreen extends StatefulWidget {
   const NotebookScreen({
@@ -108,6 +113,25 @@ class _NotebookScreenState extends State<NotebookScreen>
   /// The card's top-left corner and size; null until it is first shown.
   Offset? _chatPos;
   Size? _chatSize;
+  /// The tool menu's center (in the body's coordinates); null when closed.
+  Offset? _menuAt;
+  _MenuView _menuView = _MenuView.tools;
+
+  /// True while the pen that opened the menu is still down: lifting it on a
+  /// button picks that button.
+  bool _menuTracking = false;
+
+  /// Where the pen was when the menu opened, and whether it has moved off
+  /// that spot since (only then does sliding pick anything).
+  Offset _menuStart = Offset.zero;
+  bool _menuMoved = false;
+  int? _menuHover;
+  final _bodyKey = GlobalKey();
+  late final _penHold = PenHold(
+    start: (at) => _openMenu(_local(at), tracking: true),
+    move: _menuTrack,
+    end: _menuRelease,
+  );
   late int _color;
   late List<int> _colorHistory;
   late double _width;
@@ -137,6 +161,20 @@ class _NotebookScreenState extends State<NotebookScreen>
     _fingerDraws = _store.setting<bool>('fingerDraws', false);
     _zoom = _store.setting<double>('zoom', 1.0).clamp(minZoom, maxZoom);
     WidgetsBinding.instance.addObserver(this);
+    if (!_store.setting<bool>('holdHintShown', false)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _store.setSetting('holdHintShown', true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            duration: Duration(seconds: 6),
+            content: Text(
+              'Tip: hold the pen still on the page to open the tools.',
+            ),
+          ),
+        );
+      });
+    }
     _remoteSub = _store.remoteChanges.listen(_onRemoteChange);
   }
 
@@ -845,11 +883,259 @@ class _NotebookScreenState extends State<NotebookScreen>
       );
   }
 
+  // ---- Tool menu ----
+
+  Offset _local(Offset global) {
+    final box = _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+    return box == null ? global : box.globalToLocal(global);
+  }
+
+  /// Opens the tool menu around [at], kept inside the window. With
+  /// [tracking], the pen that opened it is still down.
+  void _openMenu(Offset at, {required bool tracking}) {
+    const half = radialSize / 2 + 4;
+    final w = _viewport.width, h = _viewport.height;
+    setState(() {
+      _menuAt = Offset(
+        w < 2 * half ? w / 2 : at.dx.clamp(half, w - half),
+        h < 2 * half ? h / 2 : at.dy.clamp(half, h - half),
+      );
+      _menuStart = at;
+      _menuTracking = tracking;
+      _menuMoved = false;
+      _menuHover = null;
+      _menuView = _MenuView.tools;
+    });
+  }
+
+  void _closeMenu() {
+    if (_menuAt == null) return;
+    if (_menuView == _MenuView.color) _commitColor();
+    setState(() {
+      _menuAt = null;
+      _menuTracking = false;
+      _menuHover = null;
+      _menuView = _MenuView.tools;
+    });
+  }
+
+  void _showMenuView(_MenuView view) {
+    if (_menuView == _MenuView.color && view != _MenuView.color) {
+      _commitColor();
+    }
+    setState(() => _menuView = view);
+  }
+
+  /// The pen slides while the menu is open: highlight the button it points
+  /// at.
+  void _menuTrack(Offset global) {
+    final center = _menuAt;
+    final items = _menuItems();
+    if (center == null || !_menuTracking) return;
+    final at = _local(global);
+    final moved = _menuMoved || (at - _menuStart).distance > PenHold.slop;
+    final hover = moved && items != null
+        ? radialHit(at - center, items.length)
+        : null;
+    if (moved != _menuMoved || hover != _menuHover) {
+      setState(() {
+        _menuMoved = moved;
+        _menuHover = hover;
+      });
+    }
+  }
+
+  /// The pen lifted: on a button, pick it; far outside the ring, close;
+  /// otherwise the menu stays open for tapping.
+  void _menuRelease(Offset? global) {
+    final center = _menuAt;
+    if (center == null) return;
+    final items = _menuItems();
+    final hover = _menuHover;
+    final outside =
+        global != null &&
+        _menuMoved &&
+        radialOutside(_local(global) - center);
+    setState(() {
+      _menuTracking = false;
+      _menuHover = null;
+    });
+    if (items != null && hover != null && items[hover].enabled) {
+      items[hover].onPick();
+    } else if (outside) {
+      _closeMenu();
+    }
+  }
+
+  void _pickTool(Tool tool) {
+    _setTool(tool);
+    _closeMenu();
+  }
+
+  /// The buttons on the ring, clockwise from the top; null while a panel
+  /// shows instead.
+  List<RadialItem>? _menuItems() => switch (_menuView) {
+    _MenuView.tools => [
+      RadialItem(
+        label: 'Pen',
+        icon: _toolIcon(Tool.pen),
+        selected: _tool == Tool.pen,
+        onPick: () => _pickTool(Tool.pen),
+      ),
+      RadialItem(
+        label: 'Eraser',
+        icon: _toolIcon(Tool.eraser),
+        selected: _tool == Tool.eraser,
+        onPick: () => _pickTool(Tool.eraser),
+      ),
+      RadialItem(
+        label: 'Select (ask AI)',
+        icon: _toolIcon(Tool.select),
+        selected: _tool == Tool.select,
+        onPick: () => _pickTool(Tool.select),
+      ),
+      RadialItem(
+        label: 'Redo',
+        icon: const Icon(Icons.redo),
+        enabled: _history.canRedo,
+        onPick: _redo,
+      ),
+      RadialItem(
+        label: 'More',
+        icon: const Icon(Icons.more_horiz),
+        onPick: () => _showMenuView(_MenuView.extras),
+      ),
+      RadialItem(
+        label: 'Undo',
+        icon: const Icon(Icons.undo),
+        enabled: _history.canUndo,
+        onPick: _undo,
+      ),
+      RadialItem(
+        label: _tool == Tool.eraser ? 'Eraser size' : 'Line width',
+        icon: _SizeIcon(
+          erasing: _tool == Tool.eraser,
+          width: _width,
+          eraserSize: _eraserSize,
+          color: _color,
+        ),
+        onPick: () => _showMenuView(_MenuView.size),
+      ),
+      RadialItem(
+        label: 'Color',
+        icon: _ColorDot(Color(_color)),
+        onPick: () => _showMenuView(_MenuView.color),
+      ),
+    ],
+    _MenuView.extras => [
+      RadialItem(
+        label: 'Back',
+        icon: const Icon(Icons.arrow_back),
+        onPick: () => _showMenuView(_MenuView.tools),
+      ),
+      RadialItem(
+        label: '${widget.ai.name} chat',
+        icon: const Icon(Icons.auto_awesome),
+        selected: _chatPageId != null && !_chatMinimized,
+        enabled: _pages.isNotEmpty,
+        onPick: () {
+          _toggleChat();
+          _closeMenu();
+        },
+      ),
+      RadialItem(
+        label: _fingerDraws ? 'Fingers draw' : 'Fingers scroll',
+        icon: const Icon(Icons.touch_app),
+        selected: _fingerDraws,
+        onPick: () {
+          _toggleFingerDraws();
+          _closeMenu();
+        },
+      ),
+      RadialItem(
+        label: 'Zoom in',
+        icon: const Icon(Icons.zoom_in),
+        enabled: _zoom < maxZoom,
+        onPick: () => _zoomStep(1),
+      ),
+      RadialItem(
+        label: 'Reset zoom',
+        icon: Text('${(_zoom * 100).round()}%'),
+        enabled: _zoom != 1,
+        onPick: () => _setZoom(1),
+      ),
+      RadialItem(
+        label: 'Zoom out',
+        icon: const Icon(Icons.zoom_out),
+        enabled: _zoom > minZoom,
+        onPick: () => _zoomStep(-1),
+      ),
+    ],
+    _MenuView.color || _MenuView.size => null,
+  };
+
+  /// The open tool menu over everything else, with a see-through backdrop:
+  /// touching outside it closes it (and never draws).
+  List<Widget> _menuOverlay(ToolSettings settings) {
+    final center = _menuAt;
+    if (center == null) return const [];
+    final items = _menuItems();
+    final Widget menu;
+    if (items != null) {
+      menu = RadialMenu(items: items, hover: _menuHover, onClose: _closeMenu);
+    } else {
+      final color = _menuView == _MenuView.color;
+      menu = _MenuPanel(
+        title: color
+            ? 'Color'
+            : _tool == Tool.eraser
+            ? 'Eraser size'
+            : 'Line width',
+        onBack: () => _showMenuView(_MenuView.tools),
+        child: color
+            ? _ColorPanel(
+                color: _color,
+                history: _colorHistory,
+                onColor: _previewColor,
+                onPicked: _closeMenu,
+              )
+            : _SizePanel(
+                width: _width,
+                color: _color,
+                pageScale: _pageWidth(_zoom) / kPageWidth,
+                onChanged: _changeWidth,
+                onChangeEnd: (w) => _store.setSetting('penWidth', w),
+                erasing: _tool == Tool.eraser,
+                eraserSize: _eraserSize,
+                eraserRadius: settings.eraserRadius,
+                onEraserChanged: _changeEraserSize,
+                onEraserChangeEnd: (r) => _store.setSetting('eraserSize', r),
+              ),
+      );
+    }
+    return [
+      Positioned.fill(
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          // While the pen that opened the menu is down, a palm landing here
+          // mustn't close it.
+          onPointerDown: (_) {
+            if (!_menuTracking) _closeMenu();
+          },
+          child: const ColoredBox(color: Color(0x14000000)),
+        ),
+      ),
+      Positioned.fill(
+        child: CustomSingleChildLayout(
+          delegate: _CenterAt(center),
+          child: menu,
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final isPen = _tool == Tool.pen;
-    final isEraser = _tool == Tool.eraser;
     final selection = _activeSelection;
     final settings = ToolSettings(
       tool: _tool,
@@ -866,90 +1152,11 @@ class _NotebookScreenState extends State<NotebookScreen>
         title: Text(_notebook.name, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
-            tooltip: 'Pen',
-            isSelected: isPen,
-            onPressed: () => _setTool(Tool.pen),
-            icon: const Icon(Icons.edit),
-            style: _selectedStyle(scheme),
-          ),
-          IconButton(
-            tooltip: 'Eraser',
-            isSelected: isEraser,
-            onPressed: () => _setTool(Tool.eraser),
-            icon: const _EraserIcon(),
-            style: _selectedStyle(scheme),
-          ),
-          IconButton(
-            tooltip: 'Select an area to ask AI about',
-            isSelected: _tool == Tool.select,
-            onPressed: () => _setTool(Tool.select),
-            icon: const Icon(Icons.highlight_alt),
-            style: _selectedStyle(scheme),
-          ),
-          IconButton(
-            tooltip: '${widget.ai.name} chat for this page',
-            isSelected: _chatPageId != null && !_chatMinimized,
-            onPressed: _pages.isEmpty ? null : _toggleChat,
-            icon: const Icon(Icons.auto_awesome),
-            style: _selectedStyle(scheme),
-          ),
-          _ColorPicker(
-            color: _color,
-            history: _colorHistory,
-            onColor: _previewColor,
-            onDone: _commitColor,
-          ),
-          _WidthPicker(
-            width: _width,
-            color: _color,
-            pageScale: _pageWidth(_zoom) / kPageWidth,
-            onChanged: _changeWidth,
-            onChangeEnd: (w) => _store.setSetting('penWidth', w),
-            erasing: isEraser,
-            eraserSize: _eraserSize,
-            eraserRadius: settings.eraserRadius,
-            onEraserChanged: _changeEraserSize,
-            onEraserChangeEnd: (r) => _store.setSetting('eraserSize', r),
-          ),
-          const _Divider(),
-          IconButton(
-            tooltip: _fingerDraws
-                ? 'Fingers draw (tap to scroll with fingers instead)'
-                : 'Fingers scroll (tap to draw with fingers)',
-            isSelected: _fingerDraws,
-            onPressed: _toggleFingerDraws,
-            icon: const Icon(Icons.touch_app),
-            style: _selectedStyle(scheme),
-          ),
-          const _Divider(),
-          IconButton(
-            tooltip: 'Zoom out',
-            onPressed: _zoom > minZoom ? () => _zoomStep(-1) : null,
-            icon: const Icon(Icons.zoom_out),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(
-              minimumSize: const Size(52, 40),
-              padding: EdgeInsets.zero,
-            ),
-            onPressed: _zoom != 1 ? () => _setZoom(1) : null,
-            child: Text('${(_zoom * 100).round()}%'),
-          ),
-          IconButton(
-            tooltip: 'Zoom in',
-            onPressed: _zoom < maxZoom ? () => _zoomStep(1) : null,
-            icon: const Icon(Icons.zoom_in),
-          ),
-          const _Divider(),
-          IconButton(
-            tooltip: 'Undo',
-            onPressed: _history.canUndo ? _undo : null,
-            icon: const Icon(Icons.undo),
-          ),
-          IconButton(
-            tooltip: 'Redo',
-            onPressed: _history.canRedo ? _redo : null,
-            icon: const Icon(Icons.redo),
+            tooltip: 'Tools (or hold the pen still on the page)',
+            onPressed: () => _menuAt == null
+                ? _openMenu(_viewport.center(Offset.zero), tracking: false)
+                : _closeMenu(),
+            icon: _toolIcon(_tool),
           ),
           const SizedBox(width: 8),
         ],
@@ -979,9 +1186,11 @@ class _NotebookScreenState extends State<NotebookScreen>
           // The AI card sits outside the page listener, so touching it
           // never draws, scrolls or zooms.
           return Stack(
+            key: _bodyKey,
             children: [
               Positioned.fill(child: listener),
               ..._aiOverlay(),
+              ..._menuOverlay(settings),
             ],
           );
         },
@@ -1112,6 +1321,7 @@ class _NotebookScreenState extends State<NotebookScreen>
                   penDown: _penDown,
                   pinching: _pinching,
                   onAction: _onAction,
+                  hold: _penHold,
                   selection: _activeSelection?.model == model
                       ? _activeSelection?.rect
                       : null,
@@ -1176,14 +1386,6 @@ class _NotebookScreenState extends State<NotebookScreen>
     );
   }
 }
-
-ButtonStyle _selectedStyle(ColorScheme scheme) => ButtonStyle(
-  backgroundColor: WidgetStateProperty.resolveWith(
-    (states) => states.contains(WidgetState.selected)
-        ? scheme.secondaryContainer
-        : null,
-  ),
-);
 
 /// Turns the page on a quick swipe; [flipTarget] decides where to land
 /// (null = no flip, just the usual coasting and edge bounce). It is read on
@@ -1352,27 +1554,14 @@ class _NotebookScrollBehavior extends MaterialScrollBehavior {
   };
 }
 
-class _Divider extends StatelessWidget {
-  const _Divider();
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 1,
-    height: 24,
-    margin: const EdgeInsets.symmetric(horizontal: 6),
-    color: Theme.of(context).dividerColor,
-  );
-}
-
-/// A button showing the pen color. It opens a color wheel (hue around the
-/// circle, more color toward the edge), a brightness bar and the recent
-/// colors.
-class _ColorPicker extends StatefulWidget {
-  const _ColorPicker({
+/// The pen color panel: a color wheel (hue around the circle, more color
+/// toward the edge), a brightness bar and the recent colors.
+class _ColorPanel extends StatefulWidget {
+  const _ColorPanel({
     required this.color,
     required this.history,
     required this.onColor,
-    required this.onDone,
+    required this.onPicked,
   });
 
   final int color;
@@ -1381,17 +1570,15 @@ class _ColorPicker extends StatefulWidget {
   /// Called as the color changes, while you drag.
   final ValueChanged<int> onColor;
 
-  /// Called when the picker closes, to save the color.
-  final VoidCallback onDone;
+  /// Called after tapping a recent color, to close the menu.
+  final VoidCallback onPicked;
 
   @override
-  State<_ColorPicker> createState() => _ColorPickerState();
+  State<_ColorPanel> createState() => _ColorPanelState();
 }
 
-class _ColorPickerState extends State<_ColorPicker> {
+class _ColorPanelState extends State<_ColorPanel> {
   static const double _wheelSize = 220;
-
-  final _menu = MenuController();
 
   // Kept as HSV so hue and saturation survive dark colors: black has no hue
   // of its own, and converting back from it would lose your place.
@@ -1399,7 +1586,7 @@ class _ColorPickerState extends State<_ColorPicker> {
   late int _sent = widget.color;
 
   @override
-  void didUpdateWidget(_ColorPicker old) {
+  void didUpdateWidget(_ColorPanel old) {
     super.didUpdateWidget(old);
     if (widget.color != _sent) {
       _hsv = HSVColor.fromColor(Color(widget.color));
@@ -1427,85 +1614,60 @@ class _ColorPickerState extends State<_ColorPicker> {
   @override
   Widget build(BuildContext context) {
     final current = Color(widget.color);
-    return MenuAnchor(
-      controller: _menu,
-      alignmentOffset: const Offset(0, 4),
-      onClose: widget.onDone,
-      menuChildren: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-          child: SizedBox(
-            width: _wheelSize,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Raw pointer events, so dragging here never fights the
-                // menu's own scrolling.
-                Listener(
-                  onPointerDown: (e) => _pickFromWheel(e.localPosition),
-                  onPointerMove: (e) => _pickFromWheel(e.localPosition),
-                  child: CustomPaint(
-                    size: const Size.square(_wheelSize),
-                    painter: _WheelPainter(_hsv),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _BrightnessBar(
-                        hsv: _hsv,
-                        onChanged: (v) => _set(_hsv.withValue(v)),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: current,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.black12),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text('Recent', style: Theme.of(context).textTheme.labelMedium),
-                Wrap(
-                  children: [
-                    for (final c in widget.history)
-                      _Swatch(
-                        color: Color(c),
-                        selected: c == widget.color,
-                        onTap: () {
-                          setState(() => _hsv = HSVColor.fromColor(Color(c)));
-                          _sent = c;
-                          widget.onColor(c);
-                          _menu.close();
-                        },
-                      ),
-                  ],
-                ),
-              ],
+    return SizedBox(
+      width: _wheelSize,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Raw pointer events, so dragging here never fights scrolling.
+          Listener(
+            onPointerDown: (e) => _pickFromWheel(e.localPosition),
+            onPointerMove: (e) => _pickFromWheel(e.localPosition),
+            child: CustomPaint(
+              size: const Size.square(_wheelSize),
+              painter: _WheelPainter(_hsv),
             ),
           ),
-        ),
-      ],
-      builder: (context, controller, _) => IconButton(
-        tooltip: 'Pen color',
-        onPressed: () =>
-            controller.isOpen ? controller.close() : controller.open(),
-        icon: Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: current,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 2),
-            boxShadow: [BoxShadow(color: current, spreadRadius: 1.5)],
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _BrightnessBar(
+                  hsv: _hsv,
+                  onChanged: (v) => _set(_hsv.withValue(v)),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: current,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.black12),
+                ),
+              ),
+            ],
           ),
-        ),
+          const SizedBox(height: 12),
+          Text('Recent', style: Theme.of(context).textTheme.labelMedium),
+          Wrap(
+            children: [
+              for (final c in widget.history)
+                _Swatch(
+                  color: Color(c),
+                  selected: c == widget.color,
+                  onTap: () {
+                    setState(() => _hsv = HSVColor.fromColor(Color(c)));
+                    _sent = c;
+                    widget.onColor(c);
+                    widget.onPicked();
+                  },
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1688,8 +1850,9 @@ class _Swatch extends StatelessWidget {
 }
 
 /// A button showing the line width; it opens a slider with a preview.
-class _WidthPicker extends StatefulWidget {
-  const _WidthPicker({
+/// The line width slider, or with the eraser selected, the eraser size.
+class _SizePanel extends StatelessWidget {
+  const _SizePanel({
     required this.width,
     required this.color,
     required this.pageScale,
@@ -1721,109 +1884,188 @@ class _WidthPicker extends StatefulWidget {
   final ValueChanged<double> onChangeEnd;
 
   @override
-  State<_WidthPicker> createState() => _WidthPickerState();
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // The eraser's size on screen, as drawn on the page while erasing.
+    final eraserPx = eraserRadius * pageScale;
+    return SizedBox(
+      width: 260,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: erasing
+            ? [
+                SizedBox(
+                  height: 100,
+                  child: CustomPaint(
+                    painter: _EraserPreviewPainter(eraserPx, scheme.outline),
+                  ),
+                ),
+                Slider(
+                  value: eraserSize,
+                  min: minEraserSize,
+                  max: maxEraserSize,
+                  onChanged: onEraserChanged,
+                  onChangeEnd: onEraserChangeEnd,
+                ),
+              ]
+            : [
+                SizedBox(
+                  height: 48,
+                  child: CustomPaint(
+                    painter: _WidthPreviewPainter(width, color, pageScale),
+                  ),
+                ),
+                Slider(
+                  value: width,
+                  min: minPenWidth,
+                  max: maxPenWidth,
+                  label: width.toStringAsFixed(1),
+                  onChanged: onChanged,
+                  onChangeEnd: onChangeEnd,
+                ),
+              ],
+      ),
+    );
+  }
 }
 
-class _WidthPickerState extends State<_WidthPicker> {
-  final _menu = MenuController();
+/// The size button's icon: a line as thick as the pen, or a circle that
+/// grows with the eraser.
+class _SizeIcon extends StatelessWidget {
+  const _SizeIcon({
+    required this.erasing,
+    required this.width,
+    required this.eraserSize,
+    required this.color,
+  });
+
+  final bool erasing;
+  final double width;
+  final double eraserSize;
+  final int color;
 
   @override
   Widget build(BuildContext context) {
-    final color = Color(widget.color);
-    final scheme = Theme.of(context).colorScheme;
-    final erasing = widget.erasing;
-    // The eraser's size on screen, as drawn on the page while erasing.
-    final eraserPx = widget.eraserRadius * widget.pageScale;
-    return MenuAnchor(
-      controller: _menu,
-      alignmentOffset: const Offset(0, 4),
-      menuChildren: [
-        SizedBox(
-          width: 280,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    final fg = IconTheme.of(context).color ?? Colors.black;
+    return SizedBox.square(
+      dimension: 24,
+      child: Center(
+        child: erasing
+            ? Container(
+                width: _eraserIconSize(eraserSize),
+                height: _eraserIconSize(eraserSize),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: fg, width: 1.5),
+                ),
+              )
+            : Container(
+                width: 22,
+                height: (width * 0.8 + 1).clamp(1.5, 10.0),
+                decoration: BoxDecoration(
+                  color: Color(color),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+/// The color button's icon.
+class _ColorDot extends StatelessWidget {
+  const _ColorDot(this.color);
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 24,
+    height: 24,
+    decoration: BoxDecoration(
+      color: color,
+      shape: BoxShape.circle,
+      border: Border.all(color: Colors.white, width: 2),
+      boxShadow: [BoxShadow(color: color, spreadRadius: 1.5)],
+    ),
+  );
+}
+
+Widget _toolIcon(Tool tool) => switch (tool) {
+  Tool.pen => const Icon(Icons.edit),
+  Tool.eraser => const _EraserIcon(),
+  Tool.select => const Icon(Icons.highlight_alt),
+};
+
+/// A panel the tool menu opens (color, size), with a way back to the ring.
+class _MenuPanel extends StatelessWidget {
+  const _MenuPanel({
+    required this.title,
+    required this.onBack,
+    required this.child,
+  });
+
+  final String title;
+  final VoidCallback onBack;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      elevation: 8,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 14, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                if (erasing) ...[
-                  Text(
-                    'Eraser size',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  SizedBox(
-                    height: 100,
-                    child: CustomPaint(
-                      painter: _EraserPreviewPainter(eraserPx, scheme.outline),
-                    ),
-                  ),
-                  Slider(
-                    value: widget.eraserSize,
-                    min: minEraserSize,
-                    max: maxEraserSize,
-                    onChanged: widget.onEraserChanged,
-                    onChangeEnd: widget.onEraserChangeEnd,
-                  ),
-                ] else ...[
-                  SizedBox(
-                    height: 48,
-                    child: CustomPaint(
-                      painter: _WidthPreviewPainter(
-                        widget.width,
-                        widget.color,
-                        widget.pageScale,
-                      ),
-                    ),
-                  ),
-                  Slider(
-                    value: widget.width,
-                    min: minPenWidth,
-                    max: maxPenWidth,
-                    label: widget.width.toStringAsFixed(1),
-                    onChanged: widget.onChanged,
-                    onChangeEnd: widget.onChangeEnd,
-                  ),
-                ],
+                IconButton(
+                  tooltip: 'Back to tools',
+                  onPressed: onBack,
+                  icon: const Icon(Icons.arrow_back),
+                ),
+                Text(title, style: Theme.of(context).textTheme.titleSmall),
               ],
             ),
-          ),
-        ),
-      ],
-      builder: (context, controller, _) => IconButton(
-        tooltip: erasing ? 'Eraser size' : 'Line width',
-        onPressed: () =>
-            controller.isOpen ? controller.close() : controller.open(),
-        icon: SizedBox(
-          width: 24,
-          height: 24,
-          child: Center(
-            child: erasing
-                ? Container(
-                    width: _eraserIconSize(widget.eraserSize),
-                    height: _eraserIconSize(widget.eraserSize),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: IconTheme.of(context).color ?? scheme.onSurface,
-                        width: 1.5,
-                      ),
-                    ),
-                  )
-                : Container(
-                    width: 22,
-                    height: (widget.width * 0.8 + 1).clamp(1.5, 10.0),
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                  ),
-          ),
+            Padding(padding: const EdgeInsets.only(left: 10), child: child),
+          ],
         ),
       ),
     );
   }
 }
 
-/// 6–22 px: the toolbar icon grows with the eraser.
+/// Centers its child on [center], moved as needed to stay inside.
+class _CenterAt extends SingleChildLayoutDelegate {
+  _CenterAt(this.center);
+
+  final Offset center;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size child) => Offset(
+    (center.dx - child.width / 2).clamp(
+      0.0,
+      math.max(0.0, size.width - child.width),
+    ),
+    (center.dy - child.height / 2).clamp(
+      0.0,
+      math.max(0.0, size.height - child.height),
+    ),
+  );
+
+  @override
+  bool shouldRelayout(_CenterAt old) => old.center != center;
+}
+
+/// 6–22 px: the size icon grows with the eraser.
 double _eraserIconSize(double size) =>
     6 + 16 * (size - minEraserSize) / (maxEraserSize - minEraserSize);
 
