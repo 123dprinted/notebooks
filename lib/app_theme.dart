@@ -9,6 +9,9 @@ enum UiStyle {
   /// Material, light, rounded: the original look.
   classic('Classic'),
 
+  /// The same in dark gray. The paper stays white.
+  classicDark('Classic dark'),
+
   /// Dark and flat with a monospace font and the Nord colors, like a
   /// terminal.
   terminal('Terminal');
@@ -25,12 +28,16 @@ enum UiStyle {
 
 /// Extra per-look values that [ThemeData] has no slot for.
 class Look extends ThemeExtension<Look> {
-  const Look({required this.style, required this.desk});
+  const Look({required this.style, required this.desk, this.onPaper});
 
   final UiStyle style;
 
   /// Background behind the pages in a notebook.
   final Color desk;
+
+  /// For marks on the white paper, such as the selection box, where the
+  /// theme's primary color would be too pale. Null: use the primary color.
+  final Color? onPaper;
 
   bool get terminal => style == UiStyle.terminal;
 
@@ -38,10 +45,18 @@ class Look extends ThemeExtension<Look> {
       Theme.of(context).extension<Look>() ?? _classic;
 
   static const _classic = Look(style: UiStyle.classic, desk: Color(0xFFE9EAEE));
+  static const _classicDark = Look(
+    style: UiStyle.classicDark,
+    desk: Color(0xFF1C1C21),
+    onPaper: _indigo,
+  );
 
   @override
-  Look copyWith({UiStyle? style, Color? desk}) =>
-      Look(style: style ?? this.style, desk: desk ?? this.desk);
+  Look copyWith({UiStyle? style, Color? desk, Color? onPaper}) => Look(
+    style: style ?? this.style,
+    desk: desk ?? this.desk,
+    onPaper: onPaper ?? this.onPaper,
+  );
 
   @override
   Look lerp(Look? other, double t) {
@@ -49,14 +64,24 @@ class Look extends ThemeExtension<Look> {
     return Look(
       style: t < 0.5 ? style : other.style,
       desk: Color.lerp(desk, other.desk, t)!,
+      onPaper: t < 0.5 ? onPaper : other.onPaper,
     );
   }
 }
 
+const _indigo = Color(0xFF3F51B5);
+
 ThemeData buildTheme(UiStyle style) => switch (style) {
   UiStyle.classic => ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3F51B5)),
+    colorScheme: ColorScheme.fromSeed(seedColor: _indigo),
     extensions: const [Look._classic],
+  ),
+  UiStyle.classicDark => ThemeData(
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: _indigo,
+      brightness: Brightness.dark,
+    ),
+    extensions: const [Look._classicDark],
   ),
   UiStyle.terminal => _terminalTheme(),
 };

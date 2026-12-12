@@ -18,7 +18,7 @@ Screen) and works offline.
 - Palm rejection: while the Pencil is down, a resting hand can't scroll or zoom
 - Notes are saved on the device (IndexedDB); backup export and import as a file
 - Optional sync through your own server (below): notes on every device, still works offline
-- Two looks, switched from the palette button: Classic, and a dark Terminal look
+- Three looks, switched from the palette button: Classic, Classic dark, and a dark Terminal look
 - Ask Claude about part of a page (next step, check my work, hint, explain) in a floating chat
   that stays open while you write; each page keeps its own conversation, saved and synced, and
   you select again whenever Claude should see your new work (see [Ask AI](#ask-ai-claude))

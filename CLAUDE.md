@@ -86,7 +86,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   sync with the layout.
 - `lib/home_screen.dart`: notebook shelf, create/edit dialog, backup dialog, the palette
   menu that picks the look.
-- `lib/app_theme.dart`: the two looks, `UiStyle.classic` (Material, the original) and
+- `lib/app_theme.dart`: the looks: `UiStyle.classic` (Material, the original),
+  `UiStyle.classicDark` (2026-12-12: the same in dark, white paper; `Look.onPaper` keeps the
+  selection box visible on it) and
   `UiStyle.terminal` (added 2026-12-11: Discord-like dark grays, green accent, bundled
   monospace font `AdwaitaMono` from `assets/fonts`, square corners). Setting `uiStyle`; also
   copied to `localStorage['notebooksUi']` (`rememberUiStyle`) so the loading screen in

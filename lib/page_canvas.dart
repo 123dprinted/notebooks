@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_theme.dart';
 import 'editing.dart';
 import 'models.dart';
 import 'painting.dart';
@@ -626,7 +627,8 @@ class _PageCanvasState extends State<PageCanvas> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _scale = constraints.maxWidth / kPageWidth;
-        _live.selectionColor = Theme.of(context).colorScheme.primary;
+        _live.selectionColor =
+            Look.of(context).onPaper ?? Theme.of(context).colorScheme.primary;
         final canvas = Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: _down,

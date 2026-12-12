@@ -2005,8 +2005,15 @@ class _SizePanel extends StatelessWidget {
                 ),
               ]
             : [
-                SizedBox(
+                Container(
                   height: 48,
+                  // In a dark look, show the ink on paper.
+                  decoration: scheme.brightness == Brightness.dark
+                      ? BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(6),
+                        )
+                      : null,
                   child: CustomPaint(
                     painter: _WidthPreviewPainter(width, color, pageScale),
                   ),
@@ -2043,6 +2050,10 @@ class _SizeIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fg = IconTheme.of(context).color ?? Colors.black;
+    // Dark ink would vanish on a dark button.
+    final lost =
+        Theme.of(context).brightness == Brightness.dark &&
+        Color(color).computeLuminance() < 0.1;
     return SizedBox.square(
       dimension: 24,
       child: Center(
@@ -2059,7 +2070,7 @@ class _SizeIcon extends StatelessWidget {
                 width: 22,
                 height: (width * 0.8 + 1).clamp(1.5, 10.0),
                 decoration: BoxDecoration(
-                  color: Color(color),
+                  color: lost ? fg : Color(color),
                   borderRadius: BorderRadius.circular(5),
                 ),
               ),

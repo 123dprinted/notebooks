@@ -56,6 +56,9 @@
       if (look === 'terminal') {
         document.documentElement.classList.add('terminal');
         document.querySelector('meta[name="theme-color"]').content = '#3B4252';
+      } else if (look === 'classicDark') {
+        document.documentElement.classList.add('dark');
+        document.querySelector('meta[name="theme-color"]').content = '#121318';
       }
     } catch (_) {}
   </script>
@@ -89,6 +92,9 @@
     }
     #splash h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: 0.3px; }
     #splash p { margin: 0; font-size: 15px; opacity: 0.8; min-height: 1.2em; }
+    /* Classic dark look */
+    html.dark, html.dark body, html.dark #splash { background: #121318; }
+    html.dark #splash { color: #E3E1E9; }
     /* Terminal look (Nord colors) */
     html.terminal, html.terminal body, html.terminal #splash { background: #2E3440; }
     html.terminal #splash { color: #D8DEE9; font-family: ui-monospace, Menlo, "Adwaita Mono", monospace; }

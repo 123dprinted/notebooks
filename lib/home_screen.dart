@@ -330,7 +330,11 @@ class _NotebookCover extends StatelessWidget {
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                            ?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              // The label is white in every look.
+                              color: Colors.black87,
+                            ),
                       ),
                     ),
                     const Spacer(),
