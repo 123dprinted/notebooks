@@ -9,6 +9,8 @@ void main() {
   late PageModel model;
   late List<EditAction> actions;
   late int doubleTaps;
+  late Offset panned;
+  late int panEnds;
 
   Future<void> pump(WidgetTester tester, {bool panning = false}) {
     return tester.pumpWidget(
@@ -31,6 +33,11 @@ void main() {
               pinching: ValueNotifier(false),
               onAction: (_, a) => actions.add(a),
               onDoubleTap: () => doubleTaps++,
+              pan: PenPan(
+                start: () {},
+                update: (d) => panned += d,
+                end: (_) => panEnds++,
+              ),
             ),
           ),
         ),
@@ -48,6 +55,8 @@ void main() {
     model = PageModel(NotebookPage(id: 'p'));
     actions = [];
     doubleTaps = 0;
+    panned = Offset.zero;
+    panEnds = 0;
   });
 
   testWidgets('a single tap leaves a dot', (tester) async {
@@ -94,6 +103,9 @@ void main() {
     await g.up();
     await tester.pump(const Duration(milliseconds: 400));
     expect(model.page.strokes, isEmpty);
+    // It moved the page both ways at once, the whole distance.
+    expect(panned, const Offset(100, 50));
+    expect(panEnds, 1);
     // A double tap still switches back.
     await tap(tester, c);
     await tester.pump(const Duration(milliseconds: 120));

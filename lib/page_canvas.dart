@@ -42,6 +42,17 @@ class ToolSettings {
   final bool panning;
 }
 
+/// Moving the notebook with the pen (while [ToolSettings.panning]):
+/// [update] gets each move in logical pixels, [end] the pen's speed at
+/// lift-off (px/s). Both directions at once, unlike the scroll views.
+class PenPan {
+  const PenPan({required this.start, required this.update, required this.end});
+
+  final VoidCallback start;
+  final ValueChanged<Offset> update;
+  final ValueChanged<Offset> end;
+}
+
 /// A tap's effect, held back for a moment in case it is the first half of
 /// a double tap (which takes it back).
 class _Tap {
@@ -153,6 +164,7 @@ class PageCanvas extends StatefulWidget {
     this.selectionBadge,
     this.hold,
     this.onDoubleTap,
+    this.pan,
   });
 
   final PageModel model;
@@ -182,6 +194,9 @@ class PageCanvas extends StatefulWidget {
 
   /// Called when the pen double-taps the page. The taps leave no ink.
   final VoidCallback? onDoubleTap;
+
+  /// Moves the notebook while panning.
+  final PenPan? pan;
 
   /// The badge's size; it is centered on the corner, kept on the page.
   static const badgeSize = 44.0;
@@ -220,6 +235,10 @@ class _PageCanvasState extends State<PageCanvas> {
   Duration _upTime = Duration.zero;
   bool _wandered = false;
   bool _panTouch = false;
+
+  /// While a pan touch moves the notebook: where it was last, and its speed.
+  Offset? _panAt;
+  VelocityTracker? _panSpeed;
 
   /// The last tap, until it is committed or a second tap takes it back.
   _Tap? _lastTap;
@@ -323,6 +342,8 @@ class _PageCanvasState extends State<PageCanvas> {
       _holdTimer = Timer(PenHold.delay, _startHold);
     }
     _panTouch = widget.settings.panning;
+    _panAt = null;
+    _panSpeed = null;
     // The notebook's scroll views move the page for this touch; it only
     // watches for a hold or a double tap.
     if (_panTouch) return;
@@ -370,7 +391,20 @@ class _PageCanvasState extends State<PageCanvas> {
       _holdTimer?.cancel();
       _holdTimer = null;
     }
-    if (_panTouch) return;
+    if (_panTouch) {
+      // Only once the pen has left its spot, so a hold or tap holds still.
+      if (_wandered && !_holding) {
+        if (_panAt == null) {
+          _panAt = downAt;
+          _panSpeed = VelocityTracker.withKind(e.kind);
+          widget.pan?.start();
+        }
+        _panSpeed!.addPosition(e.timeStamp, e.position);
+        widget.pan?.update(e.position - _panAt!);
+        _panAt = e.position;
+      }
+      return;
+    }
     final pos = _toPage(e.localPosition);
     if (_activeTool == Tool.eraser) {
       _eraseTo(pos);
@@ -450,6 +484,14 @@ class _PageCanvasState extends State<PageCanvas> {
     _holdTimer = null;
     final panTouch = _panTouch;
     _panTouch = false;
+    final panSpeed = _panSpeed;
+    if (_panAt != null && panSpeed != null) {
+      _panAt = null;
+      _panSpeed = null;
+      widget.pan?.end(
+        cancelled ? Offset.zero : panSpeed.getVelocity().pixelsPerSecond,
+      );
+    }
     if (_holding) {
       _holding = false;
       widget.hold?.end(cancelled ? null : _lastAt);

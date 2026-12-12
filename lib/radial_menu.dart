@@ -52,11 +52,7 @@ bool radialOutside(Offset delta) =>
 /// is sliding over, if any; tapping a button picks it. Just the buttons
 /// float: taps anywhere else fall through (the backdrop closes the menu).
 class RadialMenu extends StatelessWidget {
-  const RadialMenu({
-    super.key,
-    required this.items,
-    required this.hover,
-  });
+  const RadialMenu({super.key, required this.items, required this.hover});
 
   final List<RadialItem> items;
   final int? hover;
@@ -102,8 +98,7 @@ class RadialMenu extends StatelessWidget {
                 ),
               ),
             ),
-          for (var i = 0; i < items.length; i++)
-            _button(context, i, c, scheme),
+          for (var i = 0; i < items.length; i++) _button(context, i, c, scheme),
         ],
       ),
     );

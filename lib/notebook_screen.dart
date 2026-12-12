@@ -117,6 +117,7 @@ class _NotebookScreenState extends State<NotebookScreen>
   /// The card's top-left corner and size; null until it is first shown.
   Offset? _chatPos;
   Size? _chatSize;
+
   /// The tool menu's center (in the body's coordinates); null when closed.
   Offset? _menuAt;
   _MenuView _menuView = _MenuView.tools;
@@ -892,6 +893,38 @@ class _NotebookScreenState extends State<NotebookScreen>
     setState(() => _panning = !_panning);
   }
 
+  /// Moving the page with the pen: both directions at once, and a quick
+  /// sideways swipe flips the page, as with a finger.
+  late final _penPan = PenPan(
+    start: () {
+      _stopScrolling();
+      if (_hScroll.hasClients) _dragStart = _hScroll.offset;
+    },
+    update: (delta) {
+      void move(ScrollController c, double by) {
+        if (!c.hasClients) return;
+        final p = c.position;
+        final to = (p.pixels - by).clamp(p.minScrollExtent, p.maxScrollExtent);
+        if (to != p.pixels) c.jumpTo(to);
+      }
+
+      move(_hScroll, delta.dx);
+      move(_vScroll, delta.dy);
+    },
+    end: (velocity) {
+      if (!_hScroll.hasClients) return;
+      // Dragging left moves forward through the pages.
+      final target = _flipTarget(_hScroll.offset, -velocity.dx);
+      if (target == null) return;
+      final p = _hScroll.position;
+      _hScroll.animateTo(
+        target.clamp(p.minScrollExtent, p.maxScrollExtent),
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    },
+  );
+
   // ---- Tool menu ----
 
   Offset _local(Offset global) {
@@ -962,9 +995,7 @@ class _NotebookScreenState extends State<NotebookScreen>
     final items = _menuItems();
     final hover = _menuHover;
     final outside =
-        global != null &&
-        _menuMoved &&
-        radialOutside(_local(global) - center);
+        global != null && _menuMoved && radialOutside(_local(global) - center);
     setState(() {
       _menuTracking = false;
       _menuHover = null;
@@ -1230,10 +1261,7 @@ class _NotebookScreenState extends State<NotebookScreen>
         const never = NeverScrollableScrollPhysics();
         final thickness = _fingerDraws ? 14.0 : null;
         return ScrollConfiguration(
-          behavior: _NotebookScrollBehavior(
-            fingerDraws: _fingerDraws,
-            panning: _panning,
-          ),
+          behavior: _NotebookScrollBehavior(fingerDraws: _fingerDraws),
           // The page strip sits inside the vertical scroll view, so its
           // notifications arrive one level deep.
           child: Scrollbar(
@@ -1347,6 +1375,7 @@ class _NotebookScreenState extends State<NotebookScreen>
                   onAction: _onAction,
                   hold: _penHold,
                   onDoubleTap: _togglePanning,
+                  pan: _penPan,
                   selection: _activeSelection?.model == model
                       ? _activeSelection?.rect
                       : null,
@@ -1603,25 +1632,14 @@ class _Pinch {
 /// Lets fingers (and trackpads) drag-scroll, but never Apple Pencil or the
 /// mouse, which draw instead. When fingers draw, they don't scroll either.
 class _NotebookScrollBehavior extends MaterialScrollBehavior {
-  const _NotebookScrollBehavior({
-    required this.fingerDraws,
-    required this.panning,
-  });
+  const _NotebookScrollBehavior({required this.fingerDraws});
 
   final bool fingerDraws;
-
-  /// The pen (and mouse) drag the page too.
-  final bool panning;
 
   @override
   Set<PointerDeviceKind> get dragDevices => {
     PointerDeviceKind.trackpad,
-    if (!fingerDraws || panning) PointerDeviceKind.touch,
-    if (panning) ...{
-      PointerDeviceKind.stylus,
-      PointerDeviceKind.invertedStylus,
-      PointerDeviceKind.mouse,
-    },
+    if (!fingerDraws) PointerDeviceKind.touch,
   };
 }
 

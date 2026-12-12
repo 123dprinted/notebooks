@@ -48,8 +48,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   fingers toggle, zoom in / reset / out. Undo, redo and zoom keep the menu open. Color and size
   open `_ColorPanel` / `_SizePanel` in place. The app bar keeps only the title and a button
   showing the current tool, which opens the menu (for mouse use). Double-tapping the page with the
-  pen (added 2026-12-11) toggles `_panning`: the pen (and mouse) become scroll drag devices
-  (`_NotebookScrollBehavior`), so it moves the page and flips pages like a finger; `_PanHint`
+  pen (added 2026-12-11) toggles `_panning`: pen touches move both scroll controllers directly
+  (`PenPan`, `_penPan`; the nested scroll views would lock to one axis), and a quick sideways
+  swipe flips via `_flipTarget`; `_PanHint`
   shows at the bottom and tapping it stops. `PageCanvas` holds each tap's effect back for
   `DoubleTap.gap` (`_Tap`, dots drawn from `_LiveLayer.pending`) so a double tap leaves no ink;
   taps are ≤ 180 ms, ≤ 14 px apart, ≤ 300 ms between. Picking a tool also stops panning.
