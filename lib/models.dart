@@ -211,11 +211,96 @@ class AiImage {
   final int height;
 }
 
+/// How a local model made an answer. Anything it didn't report is null.
+class AiStats {
+  const AiStats({
+    required this.ms,
+    this.promptTokens,
+    this.cachedTokens,
+    this.promptMs,
+    this.outputTokens,
+    this.outputMs,
+    this.thinkingPercent,
+    this.model,
+  });
+
+  /// From sending the question to having the whole answer, in milliseconds;
+  /// includes loading the model when it wasn't running.
+  final int ms;
+
+  /// What it read (conversation, pictures, instructions), how many of those
+  /// tokens it still knew from the last question, and the time for the rest.
+  final int? promptTokens;
+  final int? cachedTokens;
+  final int? promptMs;
+
+  /// What it wrote, thinking included, and how long that took.
+  final int? outputTokens;
+  final int? outputMs;
+
+  /// About how much of what it wrote was thinking.
+  final int? thinkingPercent;
+
+  /// The exact model, such as "gemma-4-26B:Q4_K_XL".
+  final String? model;
+
+  double? get outputPerSecond => _rate(outputTokens, outputMs);
+  double? get promptPerSecond =>
+      _rate((promptTokens ?? 0) - (cachedTokens ?? 0), promptMs);
+
+  /// Time spent neither reading nor writing: mostly loading the model.
+  int? get waitMs => promptMs == null || outputMs == null
+      ? null
+      : math.max(0, ms - promptMs! - outputMs!);
+
+  static double? _rate(int? tokens, int? ms) =>
+      tokens == null || ms == null || tokens <= 0 || ms <= 0
+      ? null
+      : tokens * 1000 / ms;
+
+  Map<String, dynamic> toJson() => {
+    'ms': ms,
+    'in': ?promptTokens,
+    'cached': ?cachedTokens,
+    'inMs': ?promptMs,
+    'out': ?outputTokens,
+    'outMs': ?outputMs,
+    'think': ?thinkingPercent,
+    'model': ?model,
+  };
+
+  /// Null if [json] isn't stats.
+  static AiStats? fromJson(Object? json) {
+    if (json is! Map || json['ms'] is! num) return null;
+    int? number(String key) {
+      final value = json[key];
+      return value is num ? value.round() : null;
+    }
+
+    final model = json['model'];
+    return AiStats(
+      ms: number('ms')!,
+      promptTokens: number('in'),
+      cachedTokens: number('cached'),
+      promptMs: number('inMs'),
+      outputTokens: number('out'),
+      outputMs: number('outMs'),
+      thinkingPercent: number('think'),
+      model: model is String ? model : null,
+    );
+  }
+}
+
 /// One message in an Ask AI conversation. The student's messages can carry
 /// a picture of the selection they asked about.
 class AiTurn {
-  const AiTurn.user(this.text, {this.image}) : fromUser = true, by = null;
-  const AiTurn.assistant(this.text, {this.by}) : fromUser = false, image = null;
+  const AiTurn.user(this.text, {this.image})
+    : fromUser = true,
+      by = null,
+      stats = null;
+  const AiTurn.assistant(this.text, {this.by, this.stats})
+    : fromUser = false,
+      image = null;
 
   final bool fromUser;
   final String text;
@@ -224,10 +309,14 @@ class AiTurn {
   /// Which AI answered, e.g. "Claude" (null in older answers).
   final String? by;
 
+  /// Only for answers from a local model.
+  final AiStats? stats;
+
   Map<String, dynamic> toJson() => {
     'u': fromUser,
     't': text,
     'by': ?by,
+    'st': ?stats?.toJson(),
     if (image case final img?) ...{
       'img': base64Encode(img.png),
       'w': img.width,
@@ -238,7 +327,11 @@ class AiTurn {
   factory AiTurn.fromJson(Map<String, dynamic> json) {
     final text = json['t'] as String? ?? '';
     if (json['u'] != true) {
-      return AiTurn.assistant(text, by: json['by'] as String?);
+      return AiTurn.assistant(
+        text,
+        by: json['by'] as String?,
+        stats: AiStats.fromJson(json['st']),
+      );
     }
     final img = json['img'];
     return AiTurn.user(

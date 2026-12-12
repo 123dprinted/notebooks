@@ -215,4 +215,6 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    setting `aiModel`, per device); `AiTurn.by` records who answered. Never falls back to Claude
    (cost, privacy). Thinking stays on: without it the answers were less accurate. Sends only
    the 3 newest pictures (its context was 22k tokens) and allows 9 minutes; `_askLocal` sends a
-   space every 10 s so the browser doesn't drop the silent connection.
+   space every 10 s so the browser doesn't drop the silent connection. Answers carry `stats`
+   (2026-12-12; llama.cpp's `timings`/`usage` plus total time) → `AiStats`, saved in the turn (`st`)
+   and shown by `_AnsweredBy` above the answer, details on tap. Claude's answers have none.

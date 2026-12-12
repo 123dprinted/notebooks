@@ -63,6 +63,7 @@ class LocalModel {
       return (503, {'error': 'No local model is set up on the server.'});
     }
     final name = config.name;
+    final clock = Stopwatch()..start();
     // Its own client, so giving up also stops the model working on it.
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
@@ -72,7 +73,7 @@ class LocalModel {
         config.url.resolve('v1/chat/completions'),
         _request(config.model, question),
       ).timeout(localTimeout);
-      return _answer(name, status, json);
+      return _answer(name, status, json, clock.elapsed);
     } on TimeoutException {
       return (504, {'error': '$name took too long to answer. Try again.'});
     } on IOException catch (e) {
@@ -136,7 +137,54 @@ class LocalModel {
     }
   }
 
-  (int, Map<String, Object?>) _answer(String name, int status, Object? json) {
+  /// How the answer was made, for the app to show. [took] also covers
+  /// loading the model. The rest is what a llama.cpp server reports; another
+  /// server may leave out `timings`.
+  Map<String, Object?> _stats(Map json, Duration took) {
+    final usage = json['usage'];
+    final timings = json['timings'];
+    Object? of(Object? map, String key) => map is Map ? map[key] : null;
+    int? whole(Object? value) => value is num ? value.round() : null;
+
+    final cached =
+        whole(of(timings, 'cache_n')) ??
+        whole(of(of(usage, 'prompt_tokens_details'), 'cached_tokens'));
+    // The thinking isn't counted separately, so go by its length.
+    var thinking = 0.0;
+    if (json
+        case {
+          'choices': [
+            {
+              'message': {
+                'content': final String text,
+                'reasoning_content': final String thoughts,
+              },
+            },
+            ...,
+          ],
+        }
+        when thoughts.isNotEmpty) {
+      thinking = thoughts.length / (thoughts.length + text.length);
+    }
+    final model = json['model'];
+    return {
+      'ms': took.inMilliseconds,
+      'in': ?whole(of(usage, 'prompt_tokens')),
+      'cached': ?cached,
+      'inMs': ?whole(of(timings, 'prompt_ms')),
+      'out': ?whole(of(usage, 'completion_tokens')),
+      'outMs': ?whole(of(timings, 'predicted_ms')),
+      if (thinking > 0) 'think': (thinking * 100).round(),
+      if (model is String) 'model': model,
+    };
+  }
+
+  (int, Map<String, Object?>) _answer(
+    String name,
+    int status,
+    Object? json,
+    Duration took,
+  ) {
     if (json
         case {
           'choices': [
@@ -151,7 +199,13 @@ class LocalModel {
       // The model's thinking comes separately, as reasoning_content.
       final text = content is String ? content.trim() : '';
       if (text.isNotEmpty) {
-        return (200, {'text': stop == 'length' ? '$text\n\n$aiCutOff' : text});
+        return (
+          200,
+          {
+            'text': stop == 'length' ? '$text\n\n$aiCutOff' : text,
+            'stats': _stats(json as Map, took),
+          },
+        );
       }
       return (
         502,

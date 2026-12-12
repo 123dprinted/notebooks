@@ -139,7 +139,7 @@ void main() {
           prompt: 'What\'s the next step?',
         ),
       );
-      expect(answer, 'Next, integrate x² to get x³/3.');
+      expect(answer.text, 'Next, integrate x² to get x³/3.');
 
       final (headers, body) = received.last;
       expect(headers.value('x-api-key'), 'test-key-123');
@@ -219,8 +219,8 @@ void main() {
     final answer = await ai.ask(
       AiRequest(image: image, history: const [], prompt: 'Explain'),
     );
-    expect(answer, startsWith('Step one is'));
-    expect(answer, contains('cut off'));
+    expect(answer.text, startsWith('Step one is'));
+    expect(answer.text, contains('cut off'));
   });
 
   test('a follow-up without a new selection sends no new picture', () async {
@@ -242,6 +242,15 @@ void main() {
 
   group('local model', () {
     Map<String, Object?> completion(String? text, {String stop = 'stop'}) => {
+      'model': 'me/qwen-test:Q4',
+      'usage': {'prompt_tokens': 1200, 'completion_tokens': 600},
+      'timings': {
+        'cache_n': 200,
+        'prompt_n': 1000,
+        'prompt_ms': 500.2,
+        'predicted_n': 600,
+        'predicted_ms': 10000.4,
+      },
       'choices': [
         {
           'finish_reason': stop,
@@ -299,7 +308,15 @@ void main() {
           prompt: 'now?',
         ),
       );
-      expect(answer, 'The sign is **wrong**.');
+      expect(answer.text, 'The sign is **wrong**.');
+      final stats = answer.stats!;
+      expect(
+        (stats.promptTokens, stats.cachedTokens, stats.promptMs),
+        (1200, 200, 500),
+      );
+      expect((stats.outputPerSecond, stats.promptPerSecond), (60, 2000));
+      expect(stats.thinkingPercent, inInclusiveRange(1, 99));
+      expect(stats.model, 'me/qwen-test:Q4');
       expect(received.length, before + 1);
       final (headers, body) = received.last;
       expect(headers.value('x-api-key'), isNull);

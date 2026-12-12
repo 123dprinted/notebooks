@@ -107,5 +107,6 @@ completions API) whose model can read images. Tell the Notebooks server about it
 ```
 
 Reload the app, then pick it in the chat card's ⋮ menu. Each device remembers its own choice, and
-every answer says which AI wrote it. If the local model can't be reached the app says so; it never
+every answer says which AI wrote it, how long it took and its speed in tokens per second (tap that
+line for details). If the local model can't be reached the app says so; it never
 asks Claude instead.

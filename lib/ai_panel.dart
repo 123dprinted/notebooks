@@ -71,7 +71,7 @@ class AiChat extends ChangeNotifier {
       final answer = await ai.ask(
         AiRequest(image: image, history: history, prompt: prompt),
       );
-      page.chat.add(AiTurn.assistant(answer, by: by));
+      page.chat.add(AiTurn.assistant(answer.text, by: by, stats: answer.stats));
       unread = true;
     } catch (e) {
       // Take the question back, so it can be sent again.
@@ -674,16 +674,7 @@ class _Message extends StatelessWidget {
               child: _Picture(image: image, maxHeight: 140, maxWidth: 300),
             ),
           // Says who answered, for comparing AIs.
-          if (turn.by case final by?)
-            Padding(
-              padding: const EdgeInsets.only(left: 2, bottom: 2),
-              child: Text(
-                by,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
+          if (turn.by case final by?) _AnsweredBy(by: by, stats: turn.stats),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 330),
             child: Container(
@@ -729,3 +720,125 @@ class _Message extends StatelessWidget {
     );
   }
 }
+
+/// The line above an answer: who wrote it and, for a local model, how long
+/// it took and how fast it wrote. Tap it for the details.
+class _AnsweredBy extends StatefulWidget {
+  const _AnsweredBy({required this.by, required this.stats});
+
+  final String by;
+  final AiStats? stats;
+
+  @override
+  State<_AnsweredBy> createState() => _AnsweredByState();
+}
+
+class _AnsweredByState extends State<_AnsweredBy> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final style = theme.textTheme.labelSmall?.copyWith(color: muted);
+    final stats = widget.stats;
+    if (stats == null) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 2, bottom: 2),
+        child: Text(widget.by, style: style),
+      );
+    }
+    final speed = stats.outputPerSecond;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          button: true,
+          expanded: _open,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(4),
+            onTap: () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      [
+                        widget.by,
+                        formatMs(stats.ms),
+                        if (speed != null) '${_perSecond(speed)} tok/s',
+                      ].join(' · '),
+                      style: style,
+                    ),
+                  ),
+                  Icon(
+                    _open ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
+                    color: muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (_open)
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 6),
+            child: Table(
+              defaultColumnWidth: const IntrinsicColumnWidth(),
+              children: [
+                for (final (label, value) in aiStatsDetails(stats))
+                  TableRow(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12, bottom: 2),
+                        child: Text(label, style: style),
+                      ),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        child: Text(value, style: style),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The rows shown under an answer's line; what isn't known is left out.
+List<(String, String)> aiStatsDetails(AiStats stats) {
+  String part(int? tokens, int? ms, double? speed) => [
+    if (tokens != null) '$tokens tokens',
+    if (ms != null) formatMs(ms),
+    if (speed != null) '${_perSecond(speed)} tok/s',
+  ].join(' · ');
+  final read = part(stats.promptTokens, stats.promptMs, stats.promptPerSecond);
+  final wrote = part(stats.outputTokens, stats.outputMs, stats.outputPerSecond);
+  return [
+    ('Total', formatMs(stats.ms)),
+    // Less is ordinary overhead.
+    if (stats.waitMs case final wait? when wait >= 1000)
+      ('Loading', formatMs(wait)),
+    if (read.isNotEmpty) ('Reading', read),
+    if (stats.cachedTokens case final cached? when cached > 0)
+      ('Remembered', '$cached tokens'),
+    if (wrote.isNotEmpty) ('Writing', wrote),
+    if (stats.thinkingPercent case final share?)
+      ('Thinking', 'about $share% of the writing'),
+    // Without the publisher: "unsloth/gemma-4" → "gemma-4".
+    if (stats.model case final model?) ('Model', model.split('/').last),
+  ];
+}
+
+String formatMs(int ms) {
+  if (ms < 59950) return '${(ms / 1000).toStringAsFixed(1)} s';
+  final seconds = (ms / 1000).round();
+  return '${seconds ~/ 60} min ${seconds % 60} s';
+}
+
+String _perSecond(double speed) => speed.toStringAsFixed(speed < 10 ? 1 : 0);

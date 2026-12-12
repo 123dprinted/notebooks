@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:notebooks/ai.dart';
+import 'package:notebooks/ai_panel.dart';
 import 'package:notebooks/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -48,9 +49,9 @@ void main() {
         prompt: 'What\'s the next step?',
       ),
     );
-    expect(reply, contains('640 × 320 px image (2 KB)'));
-    expect(reply, contains('2 earlier messages'));
-    expect(reply, contains('"What\'s the next step?"'));
+    expect(reply.text, contains('640 × 320 px image (2 KB)'));
+    expect(reply.text, contains('2 earlier messages'));
+    expect(reply.text, contains('"What\'s the next step?"'));
     expect(const PlaceholderAiHelper().isConnected, isFalse);
   });
 
@@ -72,7 +73,11 @@ void main() {
             height: 2,
           ),
         ),
-        const AiTurn.assistant('Integrate by parts.', by: 'Claude'),
+        const AiTurn.assistant(
+          'Integrate by parts.',
+          by: 'Claude',
+          stats: AiStats(ms: 4200, outputTokens: 90),
+        ),
       ],
     );
     final copy = NotebookPage.fromJson(
@@ -89,7 +94,40 @@ void main() {
     );
     expect(copy.chat.last.image, isNull);
     expect(copy.chat.last.by, 'Claude');
+    expect(copy.chat.last.stats!.ms, 4200);
+    expect(copy.chat.last.stats!.outputTokens, 90);
+    expect(copy.chat.last.stats!.promptMs, isNull);
     // Pages without a conversation are stored as before.
     expect(NotebookPage(id: 'q').toJson().containsKey('ai'), isFalse);
+  });
+
+  test('stats are described, leaving out what is unknown', () {
+    expect(formatMs(10449), '10.4 s');
+    expect(formatMs(83000), '1 min 23 s');
+    expect(
+      aiStatsDetails(
+        const AiStats(
+          ms: 62000,
+          promptTokens: 600,
+          cachedTokens: 100,
+          promptMs: 1000,
+          outputTokens: 660,
+          outputMs: 10000,
+          thinkingPercent: 85,
+          model: 'me/gemma:Q4',
+        ),
+      ),
+      [
+        ('Total', '1 min 2 s'),
+        ('Loading', '51.0 s'),
+        ('Reading', '600 tokens · 1.0 s · 500 tok/s'),
+        ('Remembered', '100 tokens'),
+        ('Writing', '660 tokens · 10.0 s · 66 tok/s'),
+        ('Thinking', 'about 85% of the writing'),
+        ('Model', 'gemma:Q4'),
+      ],
+    );
+    expect(aiStatsDetails(const AiStats(ms: 3000)), [('Total', '3.0 s')]);
+    expect(AiStats.fromJson('x'), isNull);
   });
 }

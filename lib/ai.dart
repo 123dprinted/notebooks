@@ -8,7 +8,7 @@ import 'dart:ui' as ui;
 
 import 'models.dart';
 
-export 'models.dart' show AiImage, AiTurn;
+export 'models.dart' show AiImage, AiStats, AiTurn;
 import 'painting.dart';
 
 /// Everything an AI needs to answer: the conversation so far (the page's
@@ -30,6 +30,16 @@ class AiRequest {
   final List<AiTurn> history;
   final String prompt;
   final String instructions;
+}
+
+/// What an AI answered.
+class AiAnswer {
+  const AiAnswer(this.text, {this.stats});
+
+  final String text;
+
+  /// How it was made, if the AI says (local models).
+  final AiStats? stats;
 }
 
 /// One of the AIs a question can go to.
@@ -61,7 +71,7 @@ abstract interface class AiHelper {
 
   /// Returns the answer, or throws an [AiException] with a message for
   /// the student.
-  Future<String> ask(AiRequest request);
+  Future<AiAnswer> ask(AiRequest request);
 }
 
 class AiException implements Exception {
@@ -92,18 +102,20 @@ class PlaceholderAiHelper implements AiHelper {
   set model(String id) {}
 
   @override
-  Future<String> ask(AiRequest request) async {
+  Future<AiAnswer> ask(AiRequest request) async {
     await Future<void>.delayed(const Duration(milliseconds: 600));
     final image = request.image;
     final pictures =
         request.history.where((t) => t.image != null).length +
         (image == null ? 0 : 1);
-    return 'AI isn\'t connected yet, so here is what would have been sent:\n'
-        '${image == null ? '• no new selection' : '• your selection as a ${image.width} × ${image.height} px image (${(image.png.length / 1024).toStringAsFixed(0)} KB)'}\n'
-        '• $pictures picture${pictures == 1 ? '' : 's'} in all\n'
-        '• ${request.history.length} earlier message'
-        '${request.history.length == 1 ? '' : 's'}\n'
-        '• your question: "${request.prompt}"';
+    return AiAnswer(
+      'AI isn\'t connected yet, so here is what would have been sent:\n'
+      '${image == null ? '• no new selection' : '• your selection as a ${image.width} × ${image.height} px image (${(image.png.length / 1024).toStringAsFixed(0)} KB)'}\n'
+      '• $pictures picture${pictures == 1 ? '' : 's'} in all\n'
+      '• ${request.history.length} earlier message'
+      '${request.history.length == 1 ? '' : 's'}\n'
+      '• your question: "${request.prompt}"',
+    );
   }
 }
 

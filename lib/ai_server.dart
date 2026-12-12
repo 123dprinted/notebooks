@@ -82,7 +82,7 @@ class ServerAiHelper implements AiHelper {
   }
 
   @override
-  Future<String> ask(AiRequest request) async {
+  Future<AiAnswer> ask(AiRequest request) async {
     // Which AI answers, even if another is chosen while this one works.
     final model = _model;
     if (_serverHasAi != true || (model == localId && _localName == null)) {
@@ -117,7 +117,10 @@ class ServerAiHelper implements AiHelper {
       json = null;
     }
     if (res.statusCode == 200 && json is Map && json['text'] is String) {
-      return json['text'] as String;
+      return AiAnswer(
+        json['text'] as String,
+        stats: AiStats.fromJson(json['stats']),
+      );
     }
     if (json is Map && json['error'] is String) {
       throw AiException(json['error'] as String);
