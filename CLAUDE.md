@@ -107,7 +107,8 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
 - `test/markdown_text_test.dart`: Markdown parsing (math left alone) and rendering.
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
-- `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API.
+- `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API
+  (also standing in for the local model).
 - `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
 
 ## Gotchas
@@ -195,3 +196,12 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    `test/ai_server_test.dart`, which runs the real server against a stand-in API. The user
    tried the first version (pop-up panel) on an integral with a real key: it worked well. The
    floating card was tested in desktop Chrome only.
+6. Experimental local model for Ask AI (2026-12-12): `server/bin/local_model.dart` (`LocalModel`)
+   posts to a llama.cpp server's `/v1/chat/completions`. Set up by
+   `~/.config/notebooks/local-model.json` on the server (`url`, `model`, `name`; host details
+   stay out of this public repo); ping then carries `"local": <name>` and the app sends
+   `"model": "local"` to `/api/ai`. Picked in the chat card's ⋮ menu (`AiHelper.models`/`model`,
+   setting `aiModel`, per device); `AiTurn.by` records who answered. Never falls back to Claude
+   (cost, privacy). Thinking stays on: without it the model ignored the no-LaTeX rule. Sends only
+   the 3 newest pictures (its context was 22k tokens) and allows 9 minutes; `_askLocal` sends a
+   space every 10 s so the browser doesn't drop the silent connection.

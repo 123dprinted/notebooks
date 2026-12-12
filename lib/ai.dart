@@ -32,10 +32,29 @@ class AiRequest {
   final String instructions;
 }
 
+/// One of the AIs a question can go to.
+class AiModel {
+  const AiModel(this.id, this.name, {this.experimental = false});
+
+  final String id;
+
+  /// Shown in the app, e.g. "Claude".
+  final String name;
+  final bool experimental;
+}
+
 /// Something that can answer questions about a selection.
 abstract interface class AiHelper {
   /// Shown in the panel, e.g. "Claude".
   String get name;
+
+  /// The AIs to choose from in the panel's menu; with fewer than two there
+  /// is no choice to show.
+  List<AiModel> get models;
+
+  /// The chosen one's [AiModel.id].
+  String get model;
+  set model(String id);
 
   /// False until a real AI is connected; the panel then says so.
   bool get isConnected;
@@ -62,6 +81,15 @@ class PlaceholderAiHelper implements AiHelper {
 
   @override
   bool get isConnected => false;
+
+  @override
+  List<AiModel> get models => const [];
+
+  @override
+  String get model => '';
+
+  @override
+  set model(String id) {}
 
   @override
   Future<String> ask(AiRequest request) async {

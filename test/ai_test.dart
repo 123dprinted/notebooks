@@ -72,7 +72,7 @@ void main() {
             height: 2,
           ),
         ),
-        const AiTurn.assistant('Integrate by parts.'),
+        const AiTurn.assistant('Integrate by parts.', by: 'Claude'),
       ],
     );
     final copy = NotebookPage.fromJson(
@@ -88,6 +88,7 @@ void main() {
       (4, 2),
     );
     expect(copy.chat.last.image, isNull);
+    expect(copy.chat.last.by, 'Claude');
     // Pages without a conversation are stored as before.
     expect(NotebookPage(id: 'q').toJson().containsKey('ai'), isFalse);
   });

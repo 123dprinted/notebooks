@@ -26,8 +26,13 @@ Future<void> main() async {
     rememberUiStyle(uiStyle.value.name);
   });
   // "Ask AI" about a selection: Claude, through the server (which holds the
-  // API key). Without a Notebooks server it falls back to the placeholder.
-  final ai = ServerAiHelper(baseUri: Uri.base)..check();
+  // API key), or a local model if the server has one and it was chosen in
+  // the chat's menu. Without a Notebooks server it falls back to the placeholder.
+  final ai = ServerAiHelper(
+    baseUri: Uri.base,
+    model: store.setting<String>('aiModel', ServerAiHelper.claudeId),
+    onModelChanged: (id) => store.setSetting('aiModel', id),
+  )..check();
   runApp(NotebooksApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
 }
 

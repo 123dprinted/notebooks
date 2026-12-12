@@ -1,18 +1,33 @@
-// Connects "Ask AI" to Claude through the Notebooks server (see
-// server/bin/ai.dart). The API key stays on the server; the app only sends
+// Connects "Ask AI" to Claude, or to a local model if one is set up, through
+// the Notebooks server (see server/bin/ai.dart and local_model.dart). The API key stays on the server; the app only sends
 // the selection and the question to its own server.
 
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueChanged;
 import 'package:http/http.dart' as http;
 
 import 'ai.dart';
 
 class ServerAiHelper implements AiHelper {
-  ServerAiHelper({required Uri baseUri, http.Client? client})
-    : _api = baseUri.resolve('api/'),
-      _client = client ?? http.Client();
+  ServerAiHelper({
+    required Uri baseUri,
+    http.Client? client,
+    this._model = claudeId,
+    this.onModelChanged,
+  }) : _api = baseUri.resolve('api/'),
+       _client = client ?? http.Client();
+
+  static const claudeId = 'claude';
+  static const localId = 'local';
+
+  /// Called with the new [model] when another one is chosen, to remember it.
+  final ValueChanged<String>? onModelChanged;
+  String _model;
+
+  /// The local model's name, if the server has one set up.
+  String? _localName;
 
   final Uri _api;
   final http.Client _client;
@@ -23,10 +38,30 @@ class ServerAiHelper implements AiHelper {
   bool _isNotesServer = false;
 
   @override
-  String get name => 'Claude';
+  String get name => _model == localId ? _localName ?? 'Local model' : 'Claude';
 
   @override
-  bool get isConnected => _serverHasAi ?? true;
+  bool get isConnected => _model == localId
+      ? _serverHasAi == null || _localName != null
+      : _serverHasAi ?? true;
+
+  @override
+  List<AiModel> get models => [
+    const AiModel(claudeId, 'Claude'),
+    // Also while it is chosen but no longer set up, so the menu shows it.
+    if (_localName != null || _model == localId)
+      AiModel(localId, _localName ?? 'Local model', experimental: true),
+  ];
+
+  @override
+  String get model => _model;
+
+  @override
+  set model(String id) {
+    if (id == _model) return;
+    _model = id;
+    onModelChanged?.call(id);
+  }
 
   /// Asks the server whether Claude is set up. Called at start and again
   /// before a question while the answer is still "no", so adding the key
@@ -39,6 +74,8 @@ class ServerAiHelper implements AiHelper {
       final json = res.statusCode == 200 ? jsonDecode(res.body) : null;
       _isNotesServer = json is Map && json['app'] == 'notebooks';
       _serverHasAi = _isNotesServer && (json as Map)['ai'] == true;
+      final local = _isNotesServer ? (json as Map)['local'] : null;
+      _localName = local is String ? local : null;
     } catch (_) {
       // Offline or no server: leave the last answer as it was.
     }
@@ -46,7 +83,12 @@ class ServerAiHelper implements AiHelper {
 
   @override
   Future<String> ask(AiRequest request) async {
-    if (_serverHasAi != true) await check();
+    // Which AI answers, even if another is chosen while this one works.
+    final model = _model;
+    if (_serverHasAi != true || (model == localId && _localName == null)) {
+      await check();
+    }
+    final name = this.name;
     if (!_isNotesServer) {
       // Served by something else (e.g. a plain test server): show what would
       // be sent, as before.
@@ -58,11 +100,11 @@ class ServerAiHelper implements AiHelper {
           .post(
             _api.resolve('ai'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(aiRequestJson(request)),
+            body: jsonEncode({...aiRequestJson(request), 'model': model}),
           )
-          .timeout(const Duration(minutes: 5));
+          .timeout(Duration(minutes: model == localId ? 10 : 5));
     } on TimeoutException {
-      throw const AiException('Claude took too long to answer. Try again.');
+      throw AiException('$name took too long to answer. Try again.');
     } catch (_) {
       throw const AiException(
         'Couldn\'t reach the server. Check your connection and try again.',

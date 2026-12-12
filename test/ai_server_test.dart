@@ -15,6 +15,7 @@ late Process server;
 late HttpServer fakeClaude;
 late Uri base;
 late File keyFile;
+late File localFile;
 
 /// What the stand-in answers next: status and JSON body.
 var reply = (200, <String, Object?>{});
@@ -53,6 +54,7 @@ void main() {
   setUpAll(() async {
     tmp = await Directory.systemTemp.createTemp('notebooks_ai_test');
     keyFile = File('${tmp.path}/key');
+    localFile = File('${tmp.path}/local-model.json');
     fakeClaude = await HttpServer.bind('127.0.0.1', 0);
     fakeClaude.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
@@ -77,6 +79,8 @@ void main() {
         '0',
         '--ai-key-file',
         keyFile.path,
+        '--local-model-file',
+        localFile.path,
         '--anthropic-url',
         'http://127.0.0.1:${fakeClaude.port}/',
       ],
@@ -234,6 +238,114 @@ void main() {
     final messages = received.last.$2['messages'] as List;
     final last = (messages[2] as Map)['content'] as List;
     expect([for (final b in last) (b as Map)['type']], ['text']);
+  });
+
+  group('local model', () {
+    Map<String, Object?> completion(String? text, {String stop = 'stop'}) => {
+      'choices': [
+        {
+          'finish_reason': stop,
+          'message': {
+            'role': 'assistant',
+            'content': text,
+            'reasoning_content': 'Let me think…',
+          },
+        },
+      ],
+    };
+
+    Future<void> setUpLocal([int? port]) => localFile.writeAsString(
+      jsonEncode({
+        'url': 'http://127.0.0.1:${port ?? fakeClaude.port}',
+        'model': 'qwen-test',
+        'name': 'Qwen',
+      }),
+    );
+
+    Matcher failsWith(String text) => throwsA(
+      isA<AiException>().having((e) => e.message, 'message', contains(text)),
+    );
+
+    test('it is offered only once set up, and Claude stays chosen', () async {
+      final chosen = <String>[];
+      final ai = ServerAiHelper(baseUri: base, onModelChanged: chosen.add);
+      await ai.check();
+      expect([for (final m in ai.models) m.name], ['Claude']);
+
+      await setUpLocal();
+      await ai.check();
+      expect([for (final m in ai.models) m.name], ['Claude', 'Qwen']);
+      expect(ai.models.last.experimental, isTrue);
+      expect(ai.name, 'Claude');
+      ai.model = ServerAiHelper.localId;
+      expect(ai.name, 'Qwen');
+      expect(chosen, ['local']);
+    });
+
+    test('questions go to it, with the newest three pictures', () async {
+      await setUpLocal();
+      final ai = ServerAiHelper(baseUri: base, model: ServerAiHelper.localId);
+      reply = (200, completion('The sign is **wrong**.'));
+      final before = received.length;
+      final answer = await ai.ask(
+        AiRequest(
+          image: newWork,
+          history: [
+            for (var i = 0; i < 4; i++) ...[
+              AiTurn.user('q$i', image: image),
+              AiTurn.assistant('a$i'),
+            ],
+          ],
+          prompt: 'now?',
+        ),
+      );
+      expect(answer, 'The sign is **wrong**.');
+      expect(received.length, before + 1);
+      final (headers, body) = received.last;
+      expect(headers.value('x-api-key'), isNull);
+      expect(body['model'], 'qwen-test');
+      final messages = (body['messages'] as List).cast<Map>();
+      expect(messages.first, {'role': 'system', 'content': aiInstructions});
+      expect(
+        [
+          for (final m in messages.skip(1))
+            if (m['content'] case [_, {'text': final text}]) text,
+        ],
+        ['q2', 'q3', 'now?'],
+      );
+      expect(messages[1], {'role': 'user', 'content': 'q0'});
+      expect(
+        (((messages.last['content'] as List).first as Map)['image_url']
+            as Map)['url'],
+        'data:image/png;base64,${base64Encode(newWork.png)}',
+      );
+    });
+
+    test('problems are explained, and Claude is never asked instead', () async {
+      await setUpLocal();
+      final ai = ServerAiHelper(baseUri: base, model: ServerAiHelper.localId);
+      const request = AiRequest(history: [], prompt: 'Hi');
+      reply = (200, completion('', stop: 'length'));
+      await expectLater(ai.ask(request), failsWith('ran out of room'));
+      reply = (
+        400,
+        {
+          'error': {'type': 'exceed_context_size_error', 'message': 'x'},
+        },
+      );
+      await expectLater(ai.ask(request), failsWith('too long for Qwen'));
+
+      // Nothing listens on the port of a server that was just closed.
+      final gone = await ServerSocket.bind('127.0.0.1', 0);
+      final port = gone.port;
+      await gone.close();
+      await setUpLocal(port);
+      final before = received.length;
+      await expectLater(ai.ask(request), failsWith('couldn\'t reach Qwen'));
+      await localFile.delete();
+      await expectLater(ai.ask(request), failsWith('No local model'));
+      expect(received.length, before);
+    });
   });
 
   test('only the newest pictures are sent', () {

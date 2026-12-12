@@ -94,3 +94,18 @@ The server reads the file for every question, so no restart is needed (the `ANTH
 environment variable works too and takes precedence; `--ai-key-file` picks another file). Without
 a key, the panel says Claude isn't set up. Served from anywhere other than the Notebooks server,
 the panel only shows what it would have sent.
+
+### Local model (experimental)
+
+Questions can go to a model on one of your own computers instead of Claude: a
+[llama.cpp](https://github.com/ggml-org/llama.cpp) server (or another with the OpenAI chat
+completions API) whose model can read images. Tell the Notebooks server about it in
+`~/.config/notebooks/local-model.json` (`--local-model-file` picks another file):
+
+```json
+{"url": "http://my-computer:8080", "model": "the-model-id", "name": "Qwen"}
+```
+
+Reload the app, then pick it in the chat card's ⋮ menu. Each device remembers its own choice, and
+every answer says which AI wrote it. If the local model can't be reached the app says so; it never
+asks Claude instead.

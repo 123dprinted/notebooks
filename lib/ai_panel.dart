@@ -59,6 +59,7 @@ class AiChat extends ChangeNotifier {
     final history = List<AiTurn>.of(page.chat);
     final image = pending;
     final question = AiTurn.user(prompt, image: image);
+    final by = ai.name;
     page.chat.add(question);
     pending = null;
     busy = true;
@@ -70,7 +71,7 @@ class AiChat extends ChangeNotifier {
       final answer = await ai.ask(
         AiRequest(image: image, history: history, prompt: prompt),
       );
-      page.chat.add(AiTurn.assistant(answer));
+      page.chat.add(AiTurn.assistant(answer, by: by));
       unread = true;
     } catch (e) {
       // Take the question back, so it can be sent again.
@@ -312,8 +313,28 @@ class _AiCardState extends State<AiCard> {
                     PopupMenuButton<String>(
                       tooltip: 'More',
                       icon: const Icon(Icons.more_vert),
-                      onSelected: (_) => _confirmClear(),
+                      onSelected: (choice) {
+                        if (choice == 'clear') {
+                          _confirmClear();
+                        } else {
+                          setState(() => chat.ai.model = choice);
+                        }
+                      },
                       itemBuilder: (context) => [
+                        if (chat.ai.models.length > 1) ...[
+                          for (final model in chat.ai.models)
+                            CheckedPopupMenuItem(
+                              value: model.id,
+                              enabled: !chat.busy,
+                              checked: model.id == chat.ai.model,
+                              child: Text(
+                                model.experimental
+                                    ? '${model.name} (experimental)'
+                                    : model.name,
+                              ),
+                            ),
+                          const PopupMenuDivider(),
+                        ],
                         PopupMenuItem(
                           value: 'clear',
                           enabled: chat.turns.isNotEmpty && !chat.busy,
@@ -651,6 +672,17 @@ class _Message extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: _Picture(image: image, maxHeight: 140, maxWidth: 300),
+            ),
+          // Says who answered, for comparing AIs.
+          if (turn.by case final by?)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, bottom: 2),
+              child: Text(
+                by,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
             ),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 330),

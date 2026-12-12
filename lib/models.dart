@@ -214,16 +214,20 @@ class AiImage {
 /// One message in an Ask AI conversation. The student's messages can carry
 /// a picture of the selection they asked about.
 class AiTurn {
-  const AiTurn.user(this.text, {this.image}) : fromUser = true;
-  const AiTurn.assistant(this.text) : fromUser = false, image = null;
+  const AiTurn.user(this.text, {this.image}) : fromUser = true, by = null;
+  const AiTurn.assistant(this.text, {this.by}) : fromUser = false, image = null;
 
   final bool fromUser;
   final String text;
   final AiImage? image;
 
+  /// Which AI answered, e.g. "Claude" (null in older answers).
+  final String? by;
+
   Map<String, dynamic> toJson() => {
     'u': fromUser,
     't': text,
+    'by': ?by,
     if (image case final img?) ...{
       'img': base64Encode(img.png),
       'w': img.width,
@@ -233,7 +237,9 @@ class AiTurn {
 
   factory AiTurn.fromJson(Map<String, dynamic> json) {
     final text = json['t'] as String? ?? '';
-    if (json['u'] != true) return AiTurn.assistant(text);
+    if (json['u'] != true) {
+      return AiTurn.assistant(text, by: json['by'] as String?);
+    }
     final img = json['img'];
     return AiTurn.user(
       text,

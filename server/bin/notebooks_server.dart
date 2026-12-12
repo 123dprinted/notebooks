@@ -10,13 +10,14 @@
 // small markers ("tombstones") so other devices learn about the deletion.
 //
 // API (JSON):
-//   GET /api/ping                 {"app": "notebooks"}
+//   GET /api/ping                 {"app": "notebooks", "ai": is Claude set up,
+//                                 "local": local model's name, if set up}
 //   GET /api/manifest             {"n/<id>": [t, deleted], "p/<id>": ...}
 //   GET /api/rec/<kind>/<id>      the record
 //   PUT /api/rec/<kind>/<id>      store {t, d, body} if t is not older than
 //                                 the stored copy; otherwise 409 {"t": stored}
-//   POST /api/ai                  ask Claude about a selection (see ai.dart in
-//                                 this folder); {"text": answer} or
+//   POST /api/ai                  ask Claude, or a local model, about a
+//                                 selection (see ai.dart and local_model.dart); {"text": answer} or
 //                                 {"error": message for the student}
 //
 // Ask AI: the Claude API key stays on this server and never reaches the
@@ -25,12 +26,15 @@
 // ~/.config/notebooks/anthropic-key). The file is read on every question,
 // so adding or changing the key needs no restart. Without a key, ping
 // reports "ai": false and the app says Claude isn't set up.
+// --local-model-file names the local model's settings file (default
+// ~/.config/notebooks/local-model.json).
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'ai.dart';
+import 'local_model.dart';
 
 const _maxBody = 32 * 1024 * 1024;
 final _idPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
@@ -41,23 +45,26 @@ Future<void> main(List<String> args) async {
   if (options == null) {
     stderr.writeln(
       'Usage: notebooks_server --web <dir> --data <dir> '
-      '[--port 8780] [--host 127.0.0.1] [--ai-key-file <file>]',
+      '[--port 8780] [--host 127.0.0.1] [--ai-key-file <file>] '
+      '[--local-model-file <file>]',
     );
     exit(64);
   }
+  final settings = '${Platform.environment['HOME'] ?? '.'}/.config/notebooks';
   final server = await NotesServer.start(
     web: Directory(options['web']!),
     data: Directory(options['data']!),
     host: options['host'] ?? '127.0.0.1',
     port: int.parse(options['port'] ?? '8780'),
     ai: ClaudeProxy(
-      keyFile: File(
-        options['ai-key-file'] ??
-            '${Platform.environment['HOME'] ?? '.'}'
-                '/.config/notebooks/anthropic-key',
-      ),
+      keyFile: File(options['ai-key-file'] ?? '$settings/anthropic-key'),
       // Only for tests: a stand-in for the Claude API.
       api: Uri.parse(options['anthropic-url'] ?? 'https://api.anthropic.com/'),
+    ),
+    local: LocalModel(
+      configFile: File(
+        options['local-model-file'] ?? '$settings/local-model.json',
+      ),
     ),
   );
   stdout.writeln(
@@ -83,12 +90,13 @@ Map<String, String>? _parseArgs(List<String> args) {
 }
 
 class NotesServer {
-  NotesServer._(this._http, this._web, this._data, this._ai);
+  NotesServer._(this._http, this._web, this._data, this._ai, this._local);
 
   final HttpServer _http;
   final Directory _web;
   final Directory _data;
   final ClaudeProxy? _ai;
+  final LocalModel? _local;
 
   /// Every record's change time and deleted flag, kept in memory.
   final _manifest = <String, (int, bool)>{};
@@ -105,12 +113,13 @@ class NotesServer {
     String host = '127.0.0.1',
     int port = 8780,
     ClaudeProxy? ai,
+    LocalModel? local,
   }) async {
     for (final kind in _kinds) {
       await Directory('${data.path}/$kind').create(recursive: true);
     }
     final http = await HttpServer.bind(host, port);
-    final server = NotesServer._(http, web, data, ai);
+    final server = NotesServer._(http, web, data, ai, local);
     await server._loadManifest();
     http.listen(server._handle);
     return server;
@@ -170,6 +179,7 @@ class NotesServer {
       _send(res, 200, {
         'app': 'notebooks',
         'ai': await _ai?.isConfigured() ?? false,
+        'local': ?await _local?.name(),
       });
     } else if (route == 'ai' && request.method == 'POST') {
       await _askAi(request);
@@ -226,13 +236,44 @@ class NotesServer {
     final res = request.response;
     final body = await _readJson(request);
     if (body == null) return;
+    final question = body.$1;
+    if (question is Map && question['model'] == 'local') {
+      return _askLocal(res, question);
+    }
     final ai = _ai;
     if (ai == null) {
       _send(res, 503, {'error': aiNotSetUp});
       return;
     }
-    final (status, reply) = await ai.ask(body.$1);
+    final (status, reply) = await ai.ask(question);
     _send(res, status, reply);
+  }
+
+  /// A local model can take minutes, and browsers give up on a connection
+  /// that stays silent. So the reply starts at once (always status 200; a
+  /// problem shows as "error" in the JSON) and a space, which JSON ignores,
+  /// follows every few seconds until the answer is ready.
+  Future<void> _askLocal(HttpResponse res, Map question) async {
+    final local = _local;
+    if (local == null) {
+      _send(res, 503, {'error': 'No local model is set up on the server.'});
+      return;
+    }
+    res
+      ..headers.contentType = ContentType.json
+      ..bufferOutput = false
+      ..write(' ');
+    final beat = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => res.write(' '),
+    );
+    try {
+      final (_, reply) = await local.ask(question);
+      beat.cancel();
+      res.write(jsonEncode(reply));
+    } finally {
+      beat.cancel();
+    }
   }
 
   Future<void> _put(HttpRequest request, String key, File file) async {

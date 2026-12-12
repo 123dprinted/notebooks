@@ -7,7 +7,8 @@
 //    "history": [{"role": "user" | "assistant", "text": ...,
 //                 "image": base64 PNG (optional, user turns)}, ...],
 //    "prompt": the new question,
-//    "image": base64 PNG of a new selection (optional)}
+//    "image": base64 PNG of a new selection (optional),
+//    "model": "claude" (default) or "local" (see local_model.dart)}
 // A conversation belongs to one notebook page; the student sends a new
 // picture whenever they want Claude to see their latest work. Each picture
 // goes in front of the question it came with.
@@ -30,6 +31,61 @@ const _maxImageChars = 12 * 1024 * 1024;
 const _maxTurns = 200;
 const _maxPictures = 20;
 const _maxText = 20000;
+
+/// Added to an answer that hit the length limit.
+const aiCutOff = '(The answer was cut off here.)';
+
+/// A checked question from the app: the standing instructions, and the
+/// conversation ending with the new question. Images are base64 PNGs.
+class AiQuestion {
+  AiQuestion._(this.instructions, this.turns);
+
+  final String instructions;
+  final List<({String role, String text, String? image})> turns;
+
+  /// Null if [body] isn't a valid question.
+  static AiQuestion? parse(Object? body) {
+    if (body is! Map) return null;
+    final prompt = body['prompt'];
+    final instructions = body['instructions'];
+    final history = body['history'];
+    if (prompt is! String ||
+        prompt.trim().isEmpty ||
+        prompt.length > _maxText) {
+      return null;
+    }
+    if (instructions is! String || instructions.length > _maxText) return null;
+    if (history is! List || history.length > _maxTurns) return null;
+
+    // The conversation must alternate, starting with the student.
+    final turns = <({String role, String text, String? image})>[];
+    var pictures = 0;
+    for (final turn in [
+      ...history,
+      {'role': 'user', 'text': prompt, 'image': body['image']},
+    ]) {
+      if (turn is! Map) return null;
+      final role = turn['role'];
+      final text = turn['text'];
+      final image = turn['image'];
+      final expected = turns.length.isEven ? 'user' : 'assistant';
+      if (role != expected || text is! String || text.length > _maxText) {
+        return null;
+      }
+      if (image != null) {
+        if (role != 'user' ||
+            image is! String ||
+            image.isEmpty ||
+            image.length > _maxImageChars ||
+            ++pictures > _maxPictures) {
+          return null;
+        }
+      }
+      turns.add((role: role as String, text: text, image: image as String?));
+    }
+    return AiQuestion._(instructions, turns);
+  }
+}
 
 class ClaudeProxy {
   ClaudeProxy({required this.keyFile, Uri? api})
@@ -58,10 +114,11 @@ class ClaudeProxy {
   /// Answers [body] (the decoded request JSON). Returns the HTTP status
   /// and the JSON to send back to the app.
   Future<(int, Map<String, Object?>)> ask(Object? body) async {
-    final request = _buildRequest(body);
-    if (request == null) {
+    final question = AiQuestion.parse(body);
+    if (question == null) {
       return (400, {'error': 'The question couldn\'t be read.'});
     }
+    final request = _buildRequest(question);
     final key = await _key();
     if (key == null) return (503, {'error': aiNotSetUp});
 
@@ -93,47 +150,7 @@ class ClaudeProxy {
     }
   }
 
-  /// The Messages API request, or null if [body] isn't a valid question.
-  Map<String, Object?>? _buildRequest(Object? body) {
-    if (body is! Map) return null;
-    final prompt = body['prompt'];
-    final instructions = body['instructions'];
-    final history = body['history'];
-    if (prompt is! String ||
-        prompt.trim().isEmpty ||
-        prompt.length > _maxText) {
-      return null;
-    }
-    if (instructions is! String || instructions.length > _maxText) return null;
-    if (history is! List || history.length > _maxTurns) return null;
-
-    // The conversation must alternate, starting with the student.
-    final turns = <(String, String, String?)>[];
-    var pictures = 0;
-    for (final turn in [
-      ...history,
-      {'role': 'user', 'text': prompt, 'image': body['image']},
-    ]) {
-      if (turn is! Map) return null;
-      final role = turn['role'];
-      final text = turn['text'];
-      final image = turn['image'];
-      final expected = turns.length.isEven ? 'user' : 'assistant';
-      if (role != expected || text is! String || text.length > _maxText) {
-        return null;
-      }
-      if (image != null) {
-        if (role != 'user' ||
-            image is! String ||
-            image.isEmpty ||
-            image.length > _maxImageChars ||
-            ++pictures > _maxPictures) {
-          return null;
-        }
-      }
-      turns.add((role as String, text, image as String?));
-    }
-
+  Map<String, Object?> _buildRequest(AiQuestion question) {
     return {
       'model': aiModel,
       'max_tokens': 16000,
@@ -142,9 +159,9 @@ class ClaudeProxy {
       // If a safety check declines the question on this model, the API
       // retries it on a fallback model that Anthropic picks.
       'fallbacks': 'default',
-      if (instructions.isNotEmpty) 'system': instructions,
+      if (question.instructions.isNotEmpty) 'system': question.instructions,
       'messages': [
-        for (final (role, text, image) in turns)
+        for (final (:role, :text, :image) in question.turns)
           {
             'role': role,
             'content': [
@@ -223,11 +240,7 @@ class ClaudeProxy {
       }
       return (
         200,
-        {
-          'text': stop == 'max_tokens'
-              ? '$text\n\n(The answer was cut off here.)'
-              : text,
-        },
+        {'text': stop == 'max_tokens' ? '$text\n\n$aiCutOff' : text},
       );
     }
 
