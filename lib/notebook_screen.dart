@@ -96,6 +96,10 @@ class _NotebookScreenState extends State<NotebookScreen>
 
   Tool _tool = Tool.pen;
 
+  /// The pen moves the page around instead of drawing. A double tap with
+  /// the pen turns it on and off.
+  bool _panning = false;
+
   /// The area picked with the select tool, to ask AI about.
   ({PageModel model, Rect rect})? _selection;
   bool _capturing = false;
@@ -714,6 +718,7 @@ class _NotebookScreenState extends State<NotebookScreen>
   void _setTool(Tool tool) {
     setState(() {
       _tool = tool;
+      _panning = false;
       if (tool != Tool.select) {
         _selection = null;
         _drawTool = tool;
@@ -881,6 +886,10 @@ class _NotebookScreenState extends State<NotebookScreen>
           ),
         ),
       );
+  }
+
+  void _togglePanning() {
+    setState(() => _panning = !_panning);
   }
 
   // ---- Tool menu ----
@@ -1143,6 +1152,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       width: _width,
       fingerDraws: _fingerDraws,
       eraserRadius: _eraserSize / _zoom,
+      panning: _panning,
     );
     return Scaffold(
       backgroundColor: Look.of(context).desk,
@@ -1156,7 +1166,7 @@ class _NotebookScreenState extends State<NotebookScreen>
             onPressed: () => _menuAt == null
                 ? _openMenu(_viewport.center(Offset.zero), tracking: false)
                 : _closeMenu(),
-            icon: _toolIcon(_tool),
+            icon: _panning ? const Icon(Icons.pan_tool) : _toolIcon(_tool),
           ),
           const SizedBox(width: 8),
         ],
@@ -1173,7 +1183,18 @@ class _NotebookScreenState extends State<NotebookScreen>
             child: Stack(
               children: [
                 Positioned.fill(child: ClipRect(child: _scrollArea(settings))),
-                if (_tool == Tool.select && selection == null)
+                if (_panning)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 20,
+                    child: Center(
+                      child: _PanHint(
+                        onStop: () => setState(() => _panning = false),
+                      ),
+                    ),
+                  )
+                else if (_tool == Tool.select && selection == null)
                   const Positioned(
                     left: 0,
                     right: 0,
@@ -1209,7 +1230,10 @@ class _NotebookScreenState extends State<NotebookScreen>
         const never = NeverScrollableScrollPhysics();
         final thickness = _fingerDraws ? 14.0 : null;
         return ScrollConfiguration(
-          behavior: _NotebookScrollBehavior(fingerDraws: _fingerDraws),
+          behavior: _NotebookScrollBehavior(
+            fingerDraws: _fingerDraws,
+            panning: _panning,
+          ),
           // The page strip sits inside the vertical scroll view, so its
           // notifications arrive one level deep.
           child: Scrollbar(
@@ -1322,6 +1346,7 @@ class _NotebookScreenState extends State<NotebookScreen>
                   pinching: _pinching,
                   onAction: _onAction,
                   hold: _penHold,
+                  onDoubleTap: _togglePanning,
                   selection: _activeSelection?.model == model
                       ? _activeSelection?.rect
                       : null,
@@ -1485,6 +1510,41 @@ class _SelectHint extends StatelessWidget {
   }
 }
 
+/// Shown while the pen moves the page; tapping it goes back to writing.
+class _PanHint extends StatelessWidget {
+  const _PanHint({required this.onStop});
+
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      elevation: 4,
+      shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onStop,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.pan_tool, size: 18),
+              const SizedBox(width: 10),
+              Text(
+                'Moving the page. Double-tap to write again.',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The Ask AI button, hovering over the selection's top-left corner.
 class _AskAiBadge extends StatelessWidget {
   const _AskAiBadge({required this.busy, required this.onPressed});
@@ -1543,14 +1603,25 @@ class _Pinch {
 /// Lets fingers (and trackpads) drag-scroll, but never Apple Pencil or the
 /// mouse, which draw instead. When fingers draw, they don't scroll either.
 class _NotebookScrollBehavior extends MaterialScrollBehavior {
-  const _NotebookScrollBehavior({required this.fingerDraws});
+  const _NotebookScrollBehavior({
+    required this.fingerDraws,
+    required this.panning,
+  });
 
   final bool fingerDraws;
+
+  /// The pen (and mouse) drag the page too.
+  final bool panning;
 
   @override
   Set<PointerDeviceKind> get dragDevices => {
     PointerDeviceKind.trackpad,
-    if (!fingerDraws) PointerDeviceKind.touch,
+    if (!fingerDraws || panning) PointerDeviceKind.touch,
+    if (panning) ...{
+      PointerDeviceKind.stylus,
+      PointerDeviceKind.invertedStylus,
+      PointerDeviceKind.mouse,
+    },
   };
 }
 

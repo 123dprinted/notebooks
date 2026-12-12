@@ -47,7 +47,13 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   redo, More, undo, size, color (`_menuItems`, `_MenuView`); More shows extras: AI chat,
   fingers toggle, zoom in / reset / out. Undo, redo and zoom keep the menu open. Color and size
   open `_ColorPanel` / `_SizePanel` in place. The app bar keeps only the title and a button
-  showing the current tool, which opens the menu (for mouse use). The color panel is a wheel
+  showing the current tool, which opens the menu (for mouse use). Double-tapping the page with the
+  pen (added 2026-12-11) toggles `_panning`: the pen (and mouse) become scroll drag devices
+  (`_NotebookScrollBehavior`), so it moves the page and flips pages like a finger; `_PanHint`
+  shows at the bottom and tapping it stops. `PageCanvas` holds each tap's effect back for
+  `DoubleTap.gap` (`_Tap`, dots drawn from `_LiveLayer.pending`) so a double tap leaves no ink;
+  taps are ≤ 180 ms, ≤ 14 px apart, ≤ 300 ms between. Picking a tool also stops panning.
+  Safari doesn't expose the Pencil's barrel double-tap, so this is tip taps only. The color panel is a wheel
   with a brightness bar and "Recent" colors (setting `colorHistory`, comma-separated ARGB ints,
   saved when the panel closes); the size panel is the line width slider, or with the eraser
   selected the eraser size slider (setting `eraserSize`, radius in page units at 100% zoom,
@@ -97,6 +103,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   storing `<data>/<kind>/<id>.json`. Binds 127.0.0.1 by default; meant for `tailscale serve`.
   `tool/bundle.sh` builds `dist/class-notes` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
+- `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API.
 - `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.

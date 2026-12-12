@@ -26,6 +26,7 @@ class ToolSettings {
     required this.width,
     required this.fingerDraws,
     this.eraserRadius = 14,
+    this.panning = false,
   });
 
   final Tool tool;
@@ -36,6 +37,38 @@ class ToolSettings {
   /// In page units. The notebook shrinks it when zoomed in, so the eraser
   /// stays the same size on screen.
   final double eraserRadius;
+
+  /// The pen moves the notebook instead of drawing (double-tap toggles).
+  final bool panning;
+}
+
+/// A tap's effect, held back for a moment in case it is the first half of
+/// a double tap (which takes it back).
+class _Tap {
+  _Tap(this.at, this.time, this.commit, this.revert);
+
+  /// Where (global) and when the pen lifted.
+  final Offset at;
+  final Duration time;
+  final VoidCallback commit;
+  final VoidCallback revert;
+
+  /// Whether a touch landing at [downAt], [downTime] makes a double tap.
+  bool pairs(Offset downAt, Duration downTime) =>
+      downTime - time <= DoubleTap.gap &&
+      (downAt - at).distance <= DoubleTap.reach;
+}
+
+/// Double-tapping the page with the pen toggles moving the page around.
+abstract final class DoubleTap {
+  /// The longest a tap can last.
+  static const tapTime = Duration(milliseconds: 180);
+
+  /// The longest wait between the first lift and the second touch.
+  static const gap = Duration(milliseconds: 300);
+
+  /// How close (logical px) the second tap must land to the first.
+  static const reach = 14.0;
 }
 
 /// What happens when the pen is held still on a page: the tool menu opens
@@ -119,6 +152,7 @@ class PageCanvas extends StatefulWidget {
     this.onSelect,
     this.selectionBadge,
     this.hold,
+    this.onDoubleTap,
   });
 
   final PageModel model;
@@ -145,6 +179,9 @@ class PageCanvas extends StatefulWidget {
 
   /// Holding the pen still opens the tool menu through this.
   final PenHold? hold;
+
+  /// Called when the pen double-taps the page. The taps leave no ink.
+  final VoidCallback? onDoubleTap;
 
   /// The badge's size; it is centered on the corner, kept on the page.
   static const badgeSize = 44.0;
@@ -177,6 +214,17 @@ class _PageCanvasState extends State<PageCanvas> {
   /// the menu.
   bool _holding = false;
 
+  /// When the current touch began and ended, whether it strayed past
+  /// [PenHold.slop], and whether it moves the notebook instead of drawing.
+  Duration _downTime = Duration.zero;
+  Duration _upTime = Duration.zero;
+  bool _wandered = false;
+  bool _panTouch = false;
+
+  /// The last tap, until it is committed or a second tap takes it back.
+  _Tap? _lastTap;
+  Timer? _tapTimer;
+
   @override
   void initState() {
     super.initState();
@@ -202,6 +250,10 @@ class _PageCanvasState extends State<PageCanvas> {
   void dispose() {
     widget.pinching.removeListener(_onPinching);
     _holdTimer?.cancel();
+    _tapTimer?.cancel();
+    // Keep a tap still waiting to be committed (once this frame is done).
+    final tap = _lastTap;
+    if (tap != null) scheduleMicrotask(tap.commit);
     _live.dispose();
     super.dispose();
   }
@@ -260,11 +312,21 @@ class _PageCanvasState extends State<PageCanvas> {
     }
     _pointer = e.pointer;
     _pointerKind = e.kind;
-    widget.penDown.value = true;
     _downAt = _lastAt = e.position;
+    _downTime = e.timeStamp;
+    _wandered = false;
+    // A touch that can't be the second half of a double tap settles the
+    // last tap now, so strokes keep their order.
+    final last = _lastTap;
+    if (last != null && !last.pairs(e.position, e.timeStamp)) _flushTap();
     if (widget.hold != null) {
       _holdTimer = Timer(PenHold.delay, _startHold);
     }
+    _panTouch = widget.settings.panning;
+    // The notebook's scroll views move the page for this touch; it only
+    // watches for a hold or a double tap.
+    if (_panTouch) return;
+    widget.penDown.value = true;
     final pos = _toPage(e.localPosition);
     final eraser =
         widget.settings.tool == Tool.eraser ||
@@ -301,12 +363,14 @@ class _PageCanvasState extends State<PageCanvas> {
       return;
     }
     final downAt = _downAt;
-    if (_holdTimer != null &&
+    if (!_wandered &&
         downAt != null &&
         (e.position - downAt).distance > PenHold.slop) {
+      _wandered = true;
       _holdTimer?.cancel();
       _holdTimer = null;
     }
+    if (_panTouch) return;
     final pos = _toPage(e.localPosition);
     if (_activeTool == Tool.eraser) {
       _eraseTo(pos);
@@ -384,52 +448,135 @@ class _PageCanvasState extends State<PageCanvas> {
     widget.penDown.value = false;
     _holdTimer?.cancel();
     _holdTimer = null;
+    final panTouch = _panTouch;
+    _panTouch = false;
     if (_holding) {
       _holding = false;
       widget.hold?.end(cancelled ? null : _lastAt);
       return;
     }
-    if (_activeTool == Tool.select) {
-      final rect = _live.selecting;
-      _live.selecting = null;
-      _selectStart = null;
-      if (!cancelled && rect != null) {
-        const page = Rect.fromLTWH(0, 0, kPageWidth, kPageHeight);
-        final area = rect.intersect(page);
-        // A tap (or a sliver) clears the selection instead.
-        final big = area.width >= 12 && area.height >= 12;
-        widget.onSelect?.call(big ? area : null);
-      }
-    } else if (_activeTool == Tool.eraser) {
-      final before = _eraseBefore;
-      if (_erasedAny && before != null) {
-        widget.onAction(
-          widget.model,
-          EditAction.replace(
-            widget.model.page.id,
-            before,
-            widget.model.page.strokes,
-          ),
-        );
-      }
-      _eraseBefore = null;
-      _erasedAny = false;
-      _lastErase = null;
-      _live.eraser = null;
-    } else {
-      final stroke = _live.stroke;
-      _live.stroke = null;
-      if (stroke != null && !cancelled) {
-        widget.model.page.strokes.add(stroke);
-        widget.model.changed();
-        widget.onAction(
-          widget.model,
-          EditAction.add(widget.model.page.id, stroke),
-        );
-      }
+    final isTap =
+        widget.onDoubleTap != null &&
+        !cancelled &&
+        !_wandered &&
+        _upTime >= _downTime &&
+        _upTime - _downTime <= DoubleTap.tapTime;
+    final last = _lastTap;
+    final downAt = _downAt;
+    final isDouble =
+        isTap &&
+        last != null &&
+        downAt != null &&
+        last.pairs(downAt, _downTime);
+    if (isDouble) {
+      // Take back both taps (a dot, a bit of erasing) and switch modes.
+      _tapTimer?.cancel();
+      _lastTap = null;
+      _endTouch(panTouch: panTouch, cancelled: true);
+      last.revert();
+      widget.onDoubleTap!();
+      return;
     }
+    _flushTap();
+    final (commit, revert) = _endTouch(
+      panTouch: panTouch,
+      cancelled: cancelled,
+    );
+    if (isTap && _lastAt != null) {
+      _lastTap = _Tap(_lastAt!, _upTime, commit, revert);
+      _tapTimer = Timer(DoubleTap.gap, _flushTap);
+    } else {
+      commit();
+    }
+  }
+
+  /// Commits the waiting tap, if any.
+  void _flushTap() {
+    _tapTimer?.cancel();
+    _tapTimer = null;
+    final tap = _lastTap;
+    _lastTap = null;
+    tap?.commit();
+  }
+
+  /// Ends what the touch was doing. Returns how to commit it (record the
+  /// stroke or erasing for undo) and how to take it back instead.
+  (VoidCallback, VoidCallback) _endTouch({
+    required bool panTouch,
+    required bool cancelled,
+  }) {
+    void none() {}
+    final tool = _activeTool;
     _activeTool = null;
-    _live.update();
+    if (panTouch || tool == null) return (none, none);
+    final model = widget.model;
+    switch (tool) {
+      case Tool.select:
+        final rect = _live.selecting;
+        _live.selecting = null;
+        _selectStart = null;
+        _live.update();
+        if (!cancelled && rect != null) {
+          const page = Rect.fromLTWH(0, 0, kPageWidth, kPageHeight);
+          final area = rect.intersect(page);
+          // A tap (or a sliver) clears the selection instead.
+          final big = area.width >= 12 && area.height >= 12;
+          widget.onSelect?.call(big ? area : null);
+        }
+        return (none, none);
+      case Tool.eraser:
+        final before = _eraseBefore;
+        final erased = _erasedAny;
+        _eraseBefore = null;
+        _erasedAny = false;
+        _lastErase = null;
+        _live.eraser = null;
+        _live.update();
+        if (!erased || before == null) return (none, none);
+        void restore() {
+          model.page.strokes
+            ..clear()
+            ..addAll(before);
+          model.changed();
+        }
+
+        if (cancelled) {
+          restore();
+          return (none, none);
+        }
+        final after = List.of(model.page.strokes);
+        return (
+          () => widget.onAction(
+            model,
+            EditAction.replace(model.page.id, before, after),
+          ),
+          restore,
+        );
+      case Tool.pen:
+        final stroke = _live.stroke;
+        _live.stroke = null;
+        if (stroke == null || cancelled) {
+          _live.update();
+          return (none, none);
+        }
+        // Shown from the live layer until committed.
+        _live.pending.add(stroke);
+        _live.update();
+        void drop() {
+          _live.pending.remove(stroke);
+          if (mounted) _live.update();
+        }
+
+        return (
+          () {
+            drop();
+            model.page.strokes.add(stroke);
+            model.changed();
+            widget.onAction(model, EditAction.add(model.page.id, stroke));
+          },
+          drop,
+        );
+    }
   }
 
   @override
@@ -443,7 +590,10 @@ class _PageCanvasState extends State<PageCanvas> {
           onPointerDown: _down,
           onPointerMove: _move,
           onPointerUp: (e) {
-            if (e.pointer == _pointer) _lastAt = e.position;
+            if (e.pointer == _pointer) {
+              _lastAt = e.position;
+              _upTime = e.timeStamp;
+            }
             _finish(e.pointer, cancelled: false);
           },
           onPointerCancel: (e) => _finish(e.pointer, cancelled: true),
@@ -486,6 +636,9 @@ class _PageCanvasState extends State<PageCanvas> {
 /// What is being drawn right now, before it is added to the page.
 class _LiveLayer extends ChangeNotifier {
   Stroke? stroke;
+
+  /// Finished taps (dots) waiting to see if they are a double tap.
+  final pending = <Stroke>[];
   Offset? eraser;
   double eraserRadius = 14;
 
@@ -529,6 +682,9 @@ class _LivePainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     canvas.scale(scale);
+    for (final dot in live.pending) {
+      paintStroke(canvas, dot);
+    }
     final stroke = live.stroke;
     if (stroke != null) paintStroke(canvas, stroke);
     final box = live.selecting ?? live.selection;
