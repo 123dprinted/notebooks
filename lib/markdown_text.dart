@@ -7,15 +7,18 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart' show terminalFont;
+import 'latex.dart';
 
 /// Parses [text]. Differences from standard Markdown, all to protect math:
 /// the * in 2*x*y is a times sign, a line starting with "+ " is a sum and
 /// not a bullet, indented lines aren't code, "---" under a line is a rule
-/// and not a heading, and x<y is never HTML.
+/// and not a heading, and x<y is never HTML. LaTeX becomes Unicode math.
 List<md.Node> parseMarkdown(String text) {
   var inCode = false;
   final lines = [
-    for (final line in text.replaceAll('\r\n', '\n').split('\n'))
+    for (final line in latexToUnicode(
+      text.replaceAll('\r\n', '\n'),
+    ).split('\n'))
       () {
         if (line.trimLeft().startsWith('```')) inCode = !inCode;
         return inCode

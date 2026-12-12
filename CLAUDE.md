@@ -36,6 +36,10 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
+- `lib/latex.dart`: `latexToUnicode` (2026-12-12), run by `parseMarkdown` when showing an answer,
+  turns simple LaTeX into one-line Unicode math (`\frac{x^2}{3}` → x²/3), because local models
+  write it despite the instructions. Saved answers keep the original text. Skips code and prices;
+  unknown commands stay as written. No typesetting: a real LaTeX renderer would replace this.
 - `lib/radial_menu.dart`: the tool menu ring (`RadialMenu`, `RadialItem`, `radialHit`:
   buttons clockwise from the top). Added 2026-12-11, replacing the toolbar.
 - `lib/notebook_screen.dart`: the tool menu (the user's choices, 2026-12-11): holding the pen
@@ -106,6 +110,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
 - `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
 - `test/markdown_text_test.dart`: Markdown parsing (math left alone) and rendering.
+- `test/latex_test.dart`: LaTeX → Unicode, and text that must not be touched (prices, code).
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API
   (also standing in for the local model).
