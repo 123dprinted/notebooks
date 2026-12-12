@@ -1,12 +1,52 @@
-// Turns simple LaTeX into plain Unicode math: $\frac{x^2}{3}$ → x²/3. The AIs
-// are asked not to write LaTeX, but some (local models mostly) do anyway.
-// This isn't typesetting: a fraction becomes a/b on one line, a matrix becomes
-// [1, 2; 3, 4], and a command it doesn't know stays as it was written.
+// Finds LaTeX in the AIs' answers. Each formula is kept as LaTeX, for
+// math_view.dart to typeset, and also written as plain Unicode math on one
+// line ($\frac{x^2}{3}$ → x²/3), which is shown when it can't be typeset.
+// On one line a fraction becomes a/b, a matrix becomes [1, 2; 3, 4], and an
+// unknown command stays as it was written.
 
-/// [text] with its LaTeX replaced, ready for the Markdown parser (characters
-/// that mean something in Markdown are escaped). Code and prices are left
-/// alone.
-String latexToUnicode(String text) {
+/// One formula in an answer.
+class LatexMath {
+  LatexMath(String tex, this.plain, {this.display = false})
+    : tex = _normalize(tex);
+
+  /// Ready for the typesetter.
+  final String tex;
+
+  /// The same as Unicode math, on one line where possible.
+  final String plain;
+
+  /// Set apart from the text, so it may be bigger.
+  final bool display;
+
+  /// Rewrites what the typesetter doesn't know.
+  static String _normalize(String tex) {
+    var s = tex
+        .trim()
+        // A % would start a comment; in an answer it's a percent sign.
+        .replaceAllMapped(RegExp(r'(?<!\\)%'), (_) => r'\%')
+        .replaceAll(
+          RegExp(r'\\(tag|label)\*?\{[^}]*\}|\\(nonumber|notag)\b'),
+          '',
+        )
+        .replaceAll(RegExp(r'\\(begin|end)\{equation\*?\}'), '')
+        .replaceAllMapped(
+          RegExp(
+            r'\\(begin|end)\{(align|gather|gathered|split|eqnarray|multline)\*?\}',
+          ),
+          (m) => '\\${m[1]}{aligned}',
+        )
+        .trim();
+    if (!s.contains(r'\begin') && s.contains(r'\\')) {
+      s = '\\begin{aligned}$s\\end{aligned}';
+    }
+    return s;
+  }
+}
+
+/// [text] with every formula replaced by what [replace] returns, ready for
+/// the Markdown parser. Code and prices are left alone. Symbols written
+/// without dollar signs, like \pi, simply become Unicode.
+String replaceLatex(String text, String Function(LatexMath math) replace) {
   if (!text.contains(r'$') && !text.contains(r'\')) return text;
   final out = StringBuffer();
   var i = 0;
@@ -19,15 +59,24 @@ String latexToUnicode(String text) {
     String? group(String name) => m.namedGroup(name);
     final inline = group('inline');
     final command = group('command');
-    final math =
-        group('display') ?? group('square') ?? group('round') ?? group('env');
+    final display = group('display') ?? group('square') ?? group('env');
+    final math = display ?? group('round');
     if (math != null || (inline != null && !_price.hasMatch(inline))) {
-      out.write(_escape(_Latex(math ?? inline!).convert()));
+      final tex = math ?? inline!;
+      out.write(
+        replace(
+          LatexMath(tex, _Latex(tex).convert(), display: display != null),
+        ),
+      );
       i = m.end;
     } else if (command != null && _Latex.knows(command)) {
       // A command without dollar signs around it.
       final latex = _Latex(text, i);
-      out.write(_escape(latex.bare(i == 0 ? '' : text[i - 1])));
+      final plain = latex.bare(i == 0 ? '' : text[i - 1]);
+      final tex = text.substring(i, latex.pos);
+      out.write(
+        tex.contains('{') ? replace(LatexMath(tex, plain)) : _escape(plain),
+      );
       i = latex.pos;
     } else if (inline != null) {
       out.write(text[i++]);
@@ -38,6 +87,59 @@ String latexToUnicode(String text) {
   }
   return out.toString();
 }
+
+/// Splits a formula where a line may end: after =, +, − and the like, but
+/// not inside brackets, and not after the sign of a negative number. (The
+/// typesetter can do this too, but breaks in both of those places.)
+List<String> splitLatex(String tex) {
+  final pieces = <String>[];
+  var start = 0;
+  var depth = 0;
+  var afterTerm = false;
+  for (final m in _part.allMatches(tex)) {
+    final part = m[0]!;
+    if (part.trim().isEmpty) continue;
+    if (part.startsWith(r'\left') && m[1] != null || part == r'\begin') {
+      depth++;
+      afterTerm = false;
+    } else if (part.startsWith(r'\right') && m[1] != null || part == r'\end') {
+      depth--;
+      afterTerm = true;
+    } else if ('{[('.contains(part)) {
+      depth++;
+      afterTerm = false;
+    } else if (')]}'.contains(part)) {
+      depth--;
+      afterTerm = true;
+    } else if (_relations.contains(part) ||
+        (afterTerm && const {'+', '-', r'\pm', r'\mp'}.contains(part))) {
+      if (depth == 0) {
+        // The empty group keeps the space after the sign.
+        pieces.add('${tex.substring(start, m.end)}{}');
+        start = m.end;
+      }
+      afterTerm = false;
+    } else {
+      afterTerm = !'+-^_,&'.contains(part);
+    }
+    if (depth < 0) return [tex];
+  }
+  if (depth != 0) return [tex]; // unmatched brackets
+  final rest = tex.substring(start);
+  if (rest.trim().isEmpty) return [tex];
+  return [...pieces, rest];
+}
+
+final _part = RegExp(
+  r'\\(?:left|right)(?![a-zA-Z])\s*(\\[a-zA-Z]+|\\.|.)|\\[a-zA-Z]+|\\.|\s+|.',
+  dotAll: true,
+);
+
+const _relations = {
+  '=', '<', '>', r'\le', r'\leq', r'\ge', r'\geq', r'\ne', r'\neq', //
+  r'\approx', r'\equiv', r'\to', r'\rightarrow', r'\Rightarrow', r'\implies',
+  r'\iff', r'\Leftrightarrow',
+};
 
 final _token = RegExp(
   // Code, and a \$ that is meant as a dollar sign: both stay.

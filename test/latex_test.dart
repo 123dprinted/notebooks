@@ -1,4 +1,7 @@
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:notebooks/latex.dart';
 import 'package:notebooks/markdown_text.dart';
 
 /// The text as it appears in the chat.
@@ -6,9 +9,63 @@ String shown(String text) =>
     parseMarkdown(text).map((n) => n.textContent).join('\n');
 
 void main() {
+  Future<void> show(WidgetTester tester, String text) => tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 280,
+          child: SingleChildScrollView(child: MarkdownText(text)),
+        ),
+      ),
+    ),
+  );
+
+  testWidgets('formulas are typeset wherever they stand', (tester) async {
+    for (final text in [
+      r'so $\frac{1}{2}x$ and **$\sqrt{x}$**, \frac{a}{b}',
+      '## The \$x^2\$ rule\n\n- \$a_1\$\n- b\n\n> \$\\pi\$',
+      '| \$x\$ | y |\n|---|---|\n| \$\\frac{1}{2}\$ | 50\$\\%\$ |',
+      r'$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$',
+      r'$$\begin{align*} 2x &= 6 \\ x &= 3 \end{align*}$$',
+      r'$$x &= 1 \\ y &= 2 \tag{1}$$',
+      r'$$A = \begin{pmatrix} 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 '
+          r'& 12 & 13 & 14 \end{pmatrix}$$',
+      r'$50%$',
+    ]) {
+      await show(tester, text);
+      expect(tester.takeException(), isNull, reason: text);
+      expect(find.byType(Math), findsWidgets, reason: text);
+      final math = tester.widgetList<Math>(find.byType(Math));
+      expect(math.every((m) => m.parseError == null), isTrue, reason: text);
+      for (final box in find.byType(Math).evaluate()) {
+        expect(box.size!.isEmpty, isFalse, reason: text);
+      }
+    }
+  });
+
+  testWidgets('what cannot be typeset shows as Unicode math', (tester) async {
+    await show(tester, r'so $\foo + \frac{x^2}{3}$ ok');
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Math), findsNothing);
+    expect(find.text(r'so \foo + x²/3 ok', findRichText: true), findsOneWidget);
+  });
+
   void check(Map<String, String> cases) {
     cases.forEach((from, to) => expect(shown(from), to, reason: from));
   }
+
+  test('long formulas break only between terms', () {
+    expect(splitLatex(r'x = -y + 2'), ['x ={}', ' -y +{}', ' 2']);
+    expect(splitLatex(r'\int (-a+b) \, dx'), [r'\int (-a+b) \, dx']);
+    expect(splitLatex(r'e^{a+b} - \left[0, 1\right) + e^-'), [
+      r'e^{a+b} -{}',
+      r' \left[0, 1\right) +{}',
+      ' e^-',
+    ]);
+    expect(splitLatex(r'\begin{aligned}x&=1\end{aligned}'), hasLength(1));
+    expect(splitLatex('[0, 1) = a + b'), hasLength(3));
+    expect(splitLatex('(a = b'), ['(a = b']);
+  });
 
   test('powers, indices and symbols', () {
     check({

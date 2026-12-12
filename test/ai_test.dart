@@ -55,7 +55,7 @@ void main() {
   });
 
   test('instructions ask for plain-text math and clear handwriting', () {
-    expect(aiInstructions, contains('Unicode'));
+    expect(aiInstructions, contains(r'$$\frac{x^3}{3} + C$$'));
     expect(aiInstructions, contains('type it out or rewrite it'));
     expect(aiQuickPrompts, contains('What\'s the next step?'));
   });

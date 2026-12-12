@@ -8,17 +8,27 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart' show terminalFont;
 import 'latex.dart';
+import 'math_view.dart';
 
 /// Parses [text]. Differences from standard Markdown, all to protect math:
 /// the * in 2*x*y is a times sign, a line starting with "+ " is a sum and
 /// not a bullet, indented lines aren't code, "---" under a line is a rule
-/// and not a heading, and x<y is never HTML. LaTeX becomes Unicode math.
+/// and not a heading, and x<y is never HTML. Formulas in LaTeX
+/// become [MathNode]s.
 List<md.Node> parseMarkdown(String text) {
+  // Formulas are taken out first, leaving a numbered mark, so that Markdown
+  // can't read their * _ | and line breaks as its own.
+  final formulas = <LatexMath>[];
+  final marked = replaceLatex(
+    text.replaceAll('\r\n', '\n').replaceAll(RegExp('[\uE000\uE001]'), ''),
+    (math) {
+      formulas.add(math);
+      return '\uE000${formulas.length - 1}\uE001';
+    },
+  );
   var inCode = false;
   final lines = [
-    for (final line in latexToUnicode(
-      text.replaceAll('\r\n', '\n'),
-    ).split('\n'))
+    for (final line in marked.split('\n'))
       () {
         if (line.trimLeft().startsWith('```')) inCode = !inCode;
         return inCode
@@ -41,8 +51,27 @@ List<md.Node> parseMarkdown(String text) {
       md.OrderedListSyntax(),
       md.ParagraphSyntax(),
     ],
-    inlineSyntaxes: [_TimesSign()],
+    inlineSyntaxes: [_TimesSign(), _Formula(formulas)],
   ).parseLines(lines);
+}
+
+/// A formula; as text, its plain Unicode form.
+class MathNode extends md.Element {
+  MathNode(this.math) : super.text('math', math.plain);
+
+  final LatexMath math;
+}
+
+class _Formula extends md.InlineSyntax {
+  _Formula(this.formulas) : super('\uE000(\\d+)\uE001');
+
+  final List<LatexMath> formulas;
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    parser.addNode(MathNode(formulas[int.parse(match[1]!)]));
+    return true;
+  }
 }
 
 /// Keeps a single * between two terms, as in 2*x*y, as it is.
@@ -286,6 +315,7 @@ TextStyle _code(TextStyle style) => style.copyWith(
 TextSpan _spans(BuildContext context, List<md.Node> nodes, TextStyle style) {
   final scheme = Theme.of(context).colorScheme;
   InlineSpan span(md.Node node) {
+    if (node is MathNode) return mathSpan(node.math, style);
     if (node is! md.Element) {
       return TextSpan(text: node.textContent, style: style);
     }

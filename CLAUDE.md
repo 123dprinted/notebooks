@@ -36,10 +36,14 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
-- `lib/latex.dart`: `latexToUnicode` (2026-12-12), run by `parseMarkdown` when showing an answer,
-  turns simple LaTeX into one-line Unicode math (`\frac{x^2}{3}` → x²/3), because local models
-  write it despite the instructions. Saved answers keep the original text. Skips code and prices;
-  unknown commands stay as written. No typesetting: a real LaTeX renderer would replace this.
+- `lib/latex.dart`: `replaceLatex` (2026-12-12) finds the formulas in an answer, skipping code and
+  prices; each `LatexMath` has the LaTeX (`tex`, with environments the typesetter lacks rewritten
+  to `aligned`) and one-line Unicode (`plain`: `\frac{x^2}{3}` → x²/3). `parseMarkdown` turns
+  them into `MathNode`s.
+- `lib/math_view.dart`: `mathSpan` typesets a formula with `flutter_math_fork` (KaTeX fonts are
+  bundled), breaking long ones after = + − (`splitLatex`); falls back to `plain` if it can't be parsed.
+  `_Baseline` is needed because the package throws in `IntrinsicColumnWidth` tables. Formulas
+  aren't selectable; the Copy button copies the raw answer. `aiInstructions` asks for LaTeX.
 - `lib/radial_menu.dart`: the tool menu ring (`RadialMenu`, `RadialItem`, `radialHit`:
   buttons clockwise from the top). Added 2026-12-11, replacing the toolbar.
 - `lib/notebook_screen.dart`: the tool menu (the user's choices, 2026-12-11): holding the pen
@@ -110,7 +114,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
 - `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
 - `test/markdown_text_test.dart`: Markdown parsing (math left alone) and rendering.
-- `test/latex_test.dart`: LaTeX → Unicode, and text that must not be touched (prices, code).
+- `test/latex_test.dart`: formulas typeset, their Unicode form, and text that must not be touched (prices, code).
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API
   (also standing in for the local model).
@@ -175,7 +179,7 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    trademarked Claude logo, which the user can swap in as an asset), `renderSelection` (ink on
    white, no paper lines, ≤1568 px long edge, up to 4× upscale), and in `lib/ai.dart` the
    `AiHelper` interface, `AiRequest` and the `aiInstructions` system
-   prompt (allows light Markdown, asks for plain-Unicode math since LaTeX isn't rendered, and
+   prompt (allows light Markdown, asks for math in LaTeX, and
    tells the AI to ask the student to type out or rewrite handwriting it can't read). Replies are
    shown by `lib/markdown_text.dart` (2026-12-12: the `markdown` package parses, our widgets
    render; `parseMarkdown` is stricter than standard so `2*x*y` and lines starting with `+`
@@ -207,6 +211,6 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    stay out of this public repo); ping then carries `"local": <name>` and the app sends
    `"model": "local"` to `/api/ai`. Picked in the chat card's ⋮ menu (`AiHelper.models`/`model`,
    setting `aiModel`, per device); `AiTurn.by` records who answered. Never falls back to Claude
-   (cost, privacy). Thinking stays on: without it the model ignored the no-LaTeX rule. Sends only
+   (cost, privacy). Thinking stays on: without it the answers were less accurate. Sends only
    the 3 newest pictures (its context was 22k tokens) and allows 9 minutes; `_askLocal` sends a
    space every 10 s so the browser doesn't drop the silent connection.

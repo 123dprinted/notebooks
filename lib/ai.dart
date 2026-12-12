@@ -137,9 +137,10 @@ without solving the rest.
 
 Keep answers short. The app shows basic Markdown: bold, italics, lists,
 headings, tables and code. Use it lightly, where it makes the answer easier
-to read. The app can't show LaTeX, so write math with plain Unicode, for
-example ∫ x² dx = x³/3 + C, √2, π, θ, →, ≤, with · or × for multiplication
-and − for minus.''';
+to read. Write every formula and variable in LaTeX between dollar signs:
+\$x^2\$ inside a sentence, and \$\$\\frac{x^3}{3} + C\$\$ on a line of its own for
+fractions, integrals and longer formulas. Keep to common commands, put no
+LaTeX in code, and use no dollar signs around ordinary text.''';
 
 /// Images are sent at most this many pixels on their long edge. Vision
 /// models shrink bigger images anyway (Claude above 1568 px), so larger
