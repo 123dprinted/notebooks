@@ -103,6 +103,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   Safari's double-tap/Scribble/selection gestures can't swallow strokes (2026-12-11, not yet
   confirmed on the iPad). `PageCanvas._down` also starts a new pencil stroke if the previous
   one's lift never arrived.
+- Open bug (reported 2026-12-11, existed since v1): while writing on the iPad, every 2–3 s the
+  Pencil stops drawing (no ink at all) until it rests for 2–3 s. Not caused by the AI card.
+  The user has Scribble on; suspected cause is Scribble claiming Pencil input. Tried: also
+  `preventDefault` on `pointerdown`/`pointermove` with `pointerType == 'pen'` in
+  `web/index.html`. Next: does turning Scribble off fix it?
 - Safari only allows `navigator.share` straight from a tap. Call `saveTextFile` directly from
   `onPressed`, with no `await` before it.
 - Saved data belongs to the origin (URL). Moving to a different host loses access to it, so the
@@ -140,8 +145,9 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    white, no paper lines, ≤1568 px long edge, up to 4× upscale), and in `lib/ai.dart` the
    `AiHelper` interface, `AiRequest` and the `aiInstructions` system
    prompt (asks for plain-Unicode math since replies are plain text). Working alongside the AI
-   (2026-12-11, the user's choices): `lib/ai_panel.dart` is a floating, draggable card
-   (`AiCard`; minimizes to `AiBubble`, which shows a spinner / unread dot), placed by
+   (2026-12-11, the user's choices): `lib/ai_panel.dart` is a floating card (`AiCard`; header
+   drag moves it, a two-finger pinch on it or the corner grip resizes it; fixed size kept in
+   `_chatSize`, min 320 × 240; minimizes to `AiBubble`, which shows a spinner / unread dot), placed by
    `_aiOverlay` outside the page `Listener` so touching it never draws. One conversation per page
    (`AiChat`, kept in `_chats` while the notebook is open), stored in `NotebookPage.chat`
    (`AiTurn`s, JSON key `ai`, user turns may carry a base64 PNG), so it saves and syncs with the

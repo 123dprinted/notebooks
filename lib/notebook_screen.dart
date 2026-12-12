@@ -105,8 +105,9 @@ class _NotebookScreenState extends State<NotebookScreen>
   String? _chatPageId;
   bool _chatMinimized = false;
 
-  /// The card's top-left corner; null until it is first placed or moved.
+  /// The card's top-left corner and size; null until it is first shown.
   Offset? _chatPos;
+  Size? _chatSize;
   late int _color;
   late List<int> _colorHistory;
   late double _width;
@@ -774,15 +775,25 @@ class _NotebookScreenState extends State<NotebookScreen>
     if (model == null || _viewport == Size.zero) return const [];
     final chat = _chatFor(model);
     const margin = 8.0;
-    final w = math.min(400.0, _viewport.width - 2 * margin);
+    final maxW = math.max(0.0, _viewport.width - 2 * margin);
+    final maxH = math.max(0.0, _viewport.height - 2 * margin);
+    final size = Size(
+      (_chatSize?.width ?? 400).clamp(math.min(320.0, maxW), maxW),
+      (_chatSize?.height ?? 520).clamp(math.min(240.0, maxH), maxH),
+    );
+    final w = size.width;
     final start = _chatPos ?? Offset(_viewport.width - w - 16, 16);
     final pos = Offset(
       start.dx.clamp(margin, math.max(margin, _viewport.width - w - margin)),
-      start.dy.clamp(margin, math.max(margin, _viewport.height - 220 - margin)),
+      start.dy.clamp(
+        margin,
+        math.max(margin, _viewport.height - size.height - margin),
+      ),
     );
-    // Keep the clamped place, and add up every move (several can arrive
-    // before the next frame).
+    // Keep the clamped place and size, and add up every move (several can
+    // arrive before the next frame).
     _chatPos = pos;
+    _chatSize = size;
     void drag(Offset delta) => setState(() => _chatPos = _chatPos! + delta);
     if (_chatMinimized) {
       return [
@@ -801,11 +812,14 @@ class _NotebookScreenState extends State<NotebookScreen>
       Positioned(
         left: pos.dx,
         top: pos.dy,
-        width: w,
+        width: size.width,
+        height: size.height,
         child: AiCard(
           chat: chat,
           pageNumber: _pages.indexOf(model) + 1,
-          maxHeight: math.max(200, _viewport.height - pos.dy - margin),
+          size: size,
+          onResize: (size) => setState(() => _chatSize = size),
+          onResizeBy: (delta) => setState(() => _chatSize = _chatSize! + delta),
           onDrag: drag,
           onMinimize: () => setState(() => _chatMinimized = true),
           onClose: () => setState(() => _chatPageId = null),

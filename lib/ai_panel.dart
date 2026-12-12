@@ -4,6 +4,9 @@
 // selection is attached to the next question, so the AI sees your latest
 // work; questions without one are follow-ups.
 
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -112,7 +115,9 @@ class AiCard extends StatefulWidget {
     super.key,
     required this.chat,
     required this.pageNumber,
-    required this.maxHeight,
+    required this.size,
+    required this.onResize,
+    required this.onResizeBy,
     required this.onDrag,
     required this.onMinimize,
     required this.onClose,
@@ -120,7 +125,14 @@ class AiCard extends StatefulWidget {
 
   final AiChat chat;
   final int pageNumber;
-  final double maxHeight;
+
+  /// The card's size; pinch it with two fingers, or drag the corner handle,
+  /// to change it.
+  final Size size;
+  final ValueChanged<Size> onResize;
+  final ValueChanged<Offset> onResizeBy;
+
+  /// Dragging the header moves the card.
   final ValueChanged<Offset> onDrag;
   final VoidCallback onMinimize;
   final VoidCallback onClose;
@@ -132,6 +144,41 @@ class AiCard extends StatefulWidget {
 class _AiCardState extends State<AiCard> {
   final _scroll = ScrollController();
   int _shownTurns = -1;
+
+  /// Fingers on the card, for pinch-to-resize.
+  final _touches = <int, Offset>{};
+  Size? _pinchSize;
+  double _pinchSpan = 1;
+
+  bool get _pinching => _pinchSize != null;
+
+  void _touchDown(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    _touches[e.pointer] = e.position;
+    if (_touches.length == 2) {
+      final [a, b] = _touches.values.toList();
+      setState(() {
+        _pinchSize = widget.size;
+        _pinchSpan = math.max((a - b).distance, 1);
+      });
+    }
+  }
+
+  void _touchMove(PointerMoveEvent e) {
+    if (!_touches.containsKey(e.pointer)) return;
+    _touches[e.pointer] = e.position;
+    final start = _pinchSize;
+    if (start == null || _touches.length < 2) return;
+    final [a, b, ...] = _touches.values.toList();
+    widget.onResize(start * ((a - b).distance / _pinchSpan));
+  }
+
+  void _touchUp(PointerEvent e) {
+    _touches.remove(e.pointer);
+    if (_touches.length < 2 && _pinching) {
+      setState(() => _pinchSize = null);
+    }
+  }
 
   @override
   void initState() {
@@ -204,7 +251,7 @@ class _AiCardState extends State<AiCard> {
     final chat = widget.chat;
     final pending = chat.pending;
     final cardShape = theme.cardTheme.shape;
-    return Material(
+    final card = Material(
       elevation: 10,
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
@@ -214,15 +261,16 @@ class _AiCardState extends State<AiCard> {
         side: BorderSide(color: scheme.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      child: SizedBox.fromSize(
+        size: widget.size,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Header: drag it to move the card.
             GestureDetector(
-              onPanUpdate: (d) => widget.onDrag(d.delta),
+              onPanUpdate: (d) {
+                if (!_pinching) widget.onDrag(d.delta);
+              },
               child: Container(
                 color: scheme.surfaceContainerHigh,
                 padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
@@ -239,6 +287,8 @@ class _AiCardState extends State<AiCard> {
                           Text(
                             chat.ai.name,
                             style: theme.textTheme.titleMedium,
+                            maxLines: 1,
+                            softWrap: false,
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
@@ -251,12 +301,11 @@ class _AiCardState extends State<AiCard> {
                       ),
                     ),
                     if (!chat.ai.isConnected)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Chip(
-                          label: const Text('Not set up'),
-                          visualDensity: VisualDensity.compact,
-                          side: BorderSide(color: scheme.outline),
+                      Tooltip(
+                        message: '${chat.ai.name} isn\'t set up on the server',
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Icon(Icons.link_off, color: scheme.error),
                         ),
                       ),
                     PopupMenuButton<String>(
@@ -285,10 +334,13 @@ class _AiCardState extends State<AiCard> {
                 ),
               ),
             ),
-            Flexible(
+            Expanded(
               child: ListView(
                 controller: _scroll,
-                shrinkWrap: true,
+                // Two fingers on the card resize it instead of scrolling.
+                physics: _pinching
+                    ? const NeverScrollableScrollPhysics()
+                    : null,
                 padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                 children: [
                   if (chat.turns.isEmpty && pending == null && !chat.busy)
@@ -364,7 +416,7 @@ class _AiCardState extends State<AiCard> {
                 ),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+              padding: const EdgeInsets.fromLTRB(14, 10, 16, 20),
               child: Row(
                 children: [
                   Expanded(
@@ -401,7 +453,62 @@ class _AiCardState extends State<AiCard> {
         ),
       ),
     );
+    return Listener(
+      onPointerDown: _touchDown,
+      onPointerMove: _touchMove,
+      onPointerUp: _touchUp,
+      onPointerCancel: _touchUp,
+      child: Stack(
+        children: [
+          card,
+          // Corner handle, for resizing with a mouse or the Pencil.
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: GestureDetector(
+              onPanUpdate: (d) => widget.onResizeBy(d.delta),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeDownRight,
+                child: SizedBox.square(
+                  dimension: 22,
+                  child: CustomPaint(
+                    painter: _GripPainter(
+                      Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
+}
+
+/// Three short diagonal lines in the card's bottom-right corner.
+class _GripPainter extends CustomPainter {
+  _GripPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color.withValues(alpha: 0.7)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    for (final d in [6.0, 11.0, 16.0]) {
+      canvas.drawLine(
+        Offset(size.width - 4, size.height - 4 - d),
+        Offset(size.width - 4 - d, size.height - 4),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GripPainter old) => old.color != color;
 }
 
 /// The card, minimized: tap to open again, drag to move.

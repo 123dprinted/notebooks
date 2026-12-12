@@ -150,6 +150,14 @@
           if (isPencil(e)) e.preventDefault();
         }, { passive: false });
       }
+      // Safari also reports the Pencil as pointer events; cancel their
+      // default handling too, which is where Scribble can claim a stroke.
+      // The app still receives them.
+      for (const type of ['pointerdown', 'pointermove']) {
+        document.addEventListener(type, (e) => {
+          if (e.pointerType === 'pen') e.preventDefault();
+        }, { passive: false });
+      }
     })();
 
     // Loading screen: say what's happening if it takes a while, and fade it
