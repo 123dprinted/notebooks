@@ -6,6 +6,7 @@ import 'app_theme.dart';
 import 'home_screen.dart';
 import 'storage.dart';
 import 'sync.dart';
+import 'update.dart';
 import 'web_files.dart';
 
 Future<void> main() async {
@@ -36,7 +37,17 @@ Future<void> main() async {
     onLocalChanged: (name) => store.setSetting('aiLocalName', name ?? false),
   )..check();
   AppLifecycleListener(onResume: ai.check);
-  runApp(NotebooksApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
+  final updates = UpdateChecker(baseUri: Uri.base)..start();
+  AppLifecycleListener(onResume: updates.check);
+  runApp(
+    NotebooksApp(
+      store: store,
+      sync: sync,
+      uiStyle: uiStyle,
+      ai: ai,
+      updates: updates,
+    ),
+  );
 }
 
 class NotebooksApp extends StatelessWidget {
@@ -46,12 +57,14 @@ class NotebooksApp extends StatelessWidget {
     required this.uiStyle,
     this.sync,
     this.ai = const PlaceholderAiHelper(),
+    this.updates,
   });
 
   final NoteStore store;
   final SyncService? sync;
   final ValueNotifier<UiStyle> uiStyle;
   final AiHelper ai;
+  final UpdateChecker? updates;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +74,13 @@ class NotebooksApp extends StatelessWidget {
         title: 'Notebooks',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(style),
-        home: HomeScreen(store: store, sync: sync, uiStyle: uiStyle, ai: ai),
+        home: HomeScreen(
+          store: store,
+          sync: sync,
+          uiStyle: uiStyle,
+          ai: ai,
+          updates: updates,
+        ),
       ),
     );
   }

@@ -7,6 +7,7 @@ import 'notebook_screen.dart';
 import 'painting.dart';
 import 'storage.dart';
 import 'sync.dart';
+import 'update.dart';
 import 'web_files.dart';
 
 const coverColors = <int>[
@@ -29,12 +30,14 @@ class HomeScreen extends StatelessWidget {
     this.sync,
     this.uiStyle,
     this.ai = const PlaceholderAiHelper(),
+    this.updates,
   });
 
   final NoteStore store;
   final SyncService? sync;
   final ValueNotifier<UiStyle>? uiStyle;
   final AiHelper ai;
+  final UpdateChecker? updates;
 
   Future<void> _create(BuildContext context) async {
     final result = await showDialog<_NotebookDetails>(
@@ -121,6 +124,7 @@ class HomeScreen extends StatelessWidget {
       appBar: AppBar(
         title: Text(terminal ? '~/notebooks' : 'Notebooks'),
         actions: [
+          if (updates case final updates?) _UpdateButton(updates: updates),
           if (sync case final sync?) _SyncIndicator(sync: sync),
           if (uiStyle case final uiStyle?) _LookMenu(uiStyle: uiStyle),
           TextButton.icon(
@@ -197,6 +201,58 @@ class HomeScreen extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// Shows up when the server has a newer version of the app; tapping it
+/// installs that and restarts the app.
+class _UpdateButton extends StatefulWidget {
+  const _UpdateButton({required this.updates});
+
+  final UpdateChecker updates;
+
+  @override
+  State<_UpdateButton> createState() => _UpdateButtonState();
+}
+
+class _UpdateButtonState extends State<_UpdateButton> {
+  bool _busy = false;
+
+  Future<void> _install() async {
+    setState(() => _busy = true);
+    try {
+      await installUpdate();
+      // The app restarts now.
+    } catch (e) {
+      debugPrint('Update failed: $e');
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Couldn\'t download the update. Check your connection and try '
+            'again.',
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: widget.updates.available,
+      builder: (context, available, _) => available
+          ? Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _install,
+                icon: const Icon(Icons.system_update_alt),
+                label: Text(_busy ? 'Updating…' : 'Update app'),
+              ),
+            )
+          : const SizedBox.shrink(),
     );
   }
 }

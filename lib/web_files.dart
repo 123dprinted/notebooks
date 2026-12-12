@@ -82,6 +82,40 @@ void requestPersistentStorage() {
   }
 }
 
+/// Fetches the server's version of every saved app file, then restarts the
+/// app with them. Throws, changing nothing, if any can't be fetched.
+Future<void> installUpdate() async {
+  // The same name as in web/sw.js.
+  final cache = await web.window.caches.open('notebooks-v1').toDart;
+  final saved = (await cache.keys().toDart).toDart;
+  final fresh = await Future.wait([
+    for (final file in saved)
+      web.window
+          .fetch(
+            file.url.toJS,
+            web.RequestInit(
+              cache: 'no-cache',
+              // Tells sw.js to stay out of it.
+              headers: {'x-update': '1'}.jsify()! as JSObject,
+            ),
+          )
+          .toDart,
+  ]);
+  for (final (i, res) in fresh.indexed) {
+    if (!res.ok && res.status != 404) {
+      throw Exception('${saved[i].url}: HTTP ${res.status}');
+    }
+  }
+  for (final (i, res) in fresh.indexed) {
+    if (res.ok) {
+      await cache.put(saved[i], res).toDart;
+    } else {
+      await cache.delete(saved[i]).toDart;
+    }
+  }
+  web.window.location.reload();
+}
+
 /// Remembers the chosen look in the browser, so the loading screen in
 /// `web/index.html` can match it before the app has started.
 void rememberUiStyle(String name) {

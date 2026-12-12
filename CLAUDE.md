@@ -107,6 +107,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/web_files.dart`: saving the backup file (Web Share API, falling back to a download), the
   file picker, and `navigator.storage.persist()`.
 - `web/sw.js`: custom offline service worker (network first with a 3 s timeout, else cache).
+- `lib/update.dart`: `UpdateChecker` (2026-12-12). `tool/bundle.sh` gives each build a number
+  (`APP_BUILD`, also in `web/build.txt`, which the server's ping reports as `build`); when they
+  differ, the shelf shows "Update app", which runs `installUpdate` (`lib/web_files.dart`: refetches
+  every saved file past `sw.js` with an `x-update` header, then reloads). Needed because `sw.js`
+  serves the old saved copy when the server takes over 3 s to answer.
 - `web/flutter_bootstrap.js`: custom bootstrap that deliberately does **not** register Flutter's
   deprecated `flutter_service_worker.js`. That worker unregisters itself and would remove `sw.js`.
 - `lib/sync.dart`: `SyncService`, offline-first sync with the server that serves the app

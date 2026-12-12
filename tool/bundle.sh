@@ -12,13 +12,17 @@ ARCH="${1:-x64}"
 cd "$(dirname "$0")/.."
 export PATH="$HOME/flutter/bin:$PATH"
 
-flutter build web --release --no-web-resources-cdn
+# The app compares its build number with the server's copy (web/build.txt) to
+# notice that there is a newer version.
+BUILD="$(date -u +%Y%m%d%H%M%S)"
+flutter build web --release --no-web-resources-cdn --dart-define=APP_BUILD="$BUILD"
 rm -rf dist/notebooks
 mkdir -p dist/notebooks
 (cd server && dart pub get >/dev/null)
 dart compile exe --target-os=linux --target-arch="$ARCH" \
   server/bin/notebooks_server.dart -o dist/notebooks/notebooks_server
 cp -r build/web dist/notebooks/web
+echo "$BUILD" > dist/notebooks/web/build.txt
 cat > dist/notebooks/run.sh <<'RUN'
 #!/usr/bin/env bash
 # Starts the Notebooks server. Notes are stored in ~/notebooks-data.

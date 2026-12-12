@@ -180,6 +180,7 @@ class NotesServer {
         'app': 'notebooks',
         'ai': await _ai?.isConfigured() ?? false,
         'local': ?await _local?.name(),
+        'build': ?await _build(),
       });
     } else if (route == 'ai' && request.method == 'POST') {
       await _askAi(request);
@@ -209,6 +210,15 @@ class NotesServer {
       }
     } else {
       _send(res, 404, {'error': 'not found'});
+    }
+  }
+
+  /// The build number of the app being served (written by tool/bundle.sh).
+  Future<String?> _build() async {
+    try {
+      return (await File('${_web.path}/build.txt').readAsString()).trim();
+    } on FileSystemException {
+      return null;
     }
   }
 
