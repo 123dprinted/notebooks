@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'ai.dart';
+import 'markdown_text.dart';
 import 'models.dart';
 
 /// Claude's coral, for the Ask AI badge and bubble.
@@ -636,6 +637,9 @@ class _Message extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final mine = turn.fromUser;
+    final style = theme.textTheme.bodyLarge?.copyWith(
+      color: mine ? scheme.onPrimaryContainer : scheme.onSurface,
+    );
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(
@@ -663,14 +667,13 @@ class _Message extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Flexible(
-                    child: SelectableText(
-                      turn.text,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: mine
-                            ? scheme.onPrimaryContainer
-                            : scheme.onSurface,
-                      ),
-                    ),
+                    // Your own questions show exactly as typed.
+                    child: mine
+                        ? SelectableText(turn.text, style: style)
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 4, bottom: 4),
+                            child: MarkdownText(turn.text, style: style),
+                          ),
                   ),
                   if (!mine)
                     IconButton(

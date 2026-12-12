@@ -1190,7 +1190,13 @@ class _NotebookScreenState extends State<NotebookScreen>
       appBar: AppBar(
         toolbarHeight: 52,
         titleSpacing: 0,
-        title: Text(_notebook.name, overflow: TextOverflow.ellipsis),
+        // Like a path in a terminal, following the shelf's "~/notebooks".
+        title: Text(
+          Look.of(context).terminal
+              ? '~/notebooks/${_notebook.name}'
+              : _notebook.name,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             tooltip: 'Tools (or hold the pen still on the page)',

@@ -41,7 +41,7 @@ final newWork = AiImage(
 Map<String, Object?> message(String text, {String stop = 'end_turn'}) => {
   'type': 'message',
   'role': 'assistant',
-  'model': 'claude-opus-5-5',
+  'model': 'claude-sonnet-5-5',
   'content': [
     {'type': 'thinking', 'thinking': '', 'signature': 'x'},
     {'type': 'text', 'text': text},
@@ -144,7 +144,8 @@ void main() {
         headers.value('anthropic-beta'),
         'server-side-fallback-2026-07-01',
       );
-      expect(body['model'], 'claude-opus-5-5');
+      expect(body['model'], 'claude-sonnet-5-5');
+      expect(body['output_config'], {'effort': 'medium'});
       expect(body['fallbacks'], 'default');
       expect(body['thinking'], {'type': 'adaptive'});
       expect(body['system'], aiInstructions);

@@ -54,8 +54,9 @@ void main() {
     expect(const PlaceholderAiHelper().isConnected, isFalse);
   });
 
-  test('instructions ask for plain-text math', () {
+  test('instructions ask for plain-text math and clear handwriting', () {
     expect(aiInstructions, contains('Unicode'));
+    expect(aiInstructions, contains('type it out or rewrite it'));
     expect(aiQuickPrompts, contains('What\'s the next step?'));
   });
 

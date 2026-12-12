@@ -83,7 +83,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   monospace font `AdwaitaMono` from `assets/fonts`, square corners). Setting `uiStyle`; also
   copied to `localStorage['notebooksUi']` (`rememberUiStyle`) so the loading screen in
   `web/index.html` matches. Look-specific layout goes through `Look.of(context)` (terminal
-  shelf uses `_NotebookRow` cards, `desk` is the color behind pages). To remove the Terminal
+  shelf uses `_NotebookRow` cards, titles are paths: `~/notebooks`, `~/notebooks/<name>`, `desk` is the color behind pages). To remove the Terminal
   look: drop it from the enum and `buildTheme`, plus the `Look.of(context).terminal` checks.
 - `lib/web_files.dart`: saving the backup file (Web Share API, falling back to a download), the
   file picker, and `navigator.storage.persist()`.
@@ -105,6 +105,7 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   `tool/bundle.sh` builds `dist/notebooks` (executable + web + run.sh). `web/sw.js` skips `/api/`.
 - `test/editing_test.dart`: unit tests for the model, eraser, undo and backup parsing.
 - `test/page_canvas_test.dart`: double tap (no ink, toggles), single taps, panning.
+- `test/markdown_text_test.dart`: Markdown parsing (math left alone) and rendering.
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API.
 - `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
@@ -168,7 +169,11 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    trademarked Claude logo, which the user can swap in as an asset), `renderSelection` (ink on
    white, no paper lines, ≤1568 px long edge, up to 4× upscale), and in `lib/ai.dart` the
    `AiHelper` interface, `AiRequest` and the `aiInstructions` system
-   prompt (asks for plain-Unicode math since replies are plain text). Working alongside the AI
+   prompt (allows light Markdown, asks for plain-Unicode math since LaTeX isn't rendered, and
+   tells the AI to ask the student to type out or rewrite handwriting it can't read). Replies are
+   shown by `lib/markdown_text.dart` (2026-12-12: the `markdown` package parses, our widgets
+   render; `parseMarkdown` is stricter than standard so `2*x*y` and lines starting with `+`
+   survive). Working alongside the AI
    (2026-12-11, the user's choices): `lib/ai_panel.dart` is a floating card (`AiCard`; header
    drag moves it, a two-finger pinch on it or the corner grip resizes it; fixed size kept in
    `_chatSize`, min 320 × 240; minimizes to `AiBubble`, which shows a spinner / unread dot), placed by
@@ -181,8 +186,9 @@ backup as an export/import file. Deferred: highlighter, lasso select, PDF export
    for the page in view. Claude is connected through
    the server: `lib/ai_server.dart` (`ServerAiHelper`: pings for `"ai": true`, POSTs
    `/api/ai`; falls back to `PlaceholderAiHelper` when not served by the Notebooks server)
-   and `server/bin/ai.dart` (`ClaudeProxy`: raw HTTP to the Messages API, `claude-opus-5-5`,
-   adaptive thinking, effort `high`, `fallbacks: "default"` with beta
+   and `server/bin/ai.dart` (`ClaudeProxy`: raw HTTP to the Messages API,
+   `claude-sonnet-5-5` at effort `medium` (`aiModel`/`aiEffort`; the user is trying it for accuracy
+   since 2026-12-12, before that `claude-opus-5-5` at `high`), adaptive thinking, `fallbacks: "default"` with beta
    `server-side-fallback-2026-07-01`, refusal / max_tokens / error handling, 2 retries on
    429/5xx). The key comes from `ANTHROPIC_API_KEY` or `~/.config/notebooks/anthropic-key`
    (`--ai-key-file`), read per request. `--anthropic-url` exists only for

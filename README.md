@@ -78,7 +78,7 @@ it in the floating card. Keep writing with the card open (drag it aside or minim
 bubble); when you want help again, select your new work and ask. Each page keeps its own
 conversation, saved and synced with the page. The app sends a picture of the selection (ink on white) to its own server, which passes it to
 the [Claude API](https://platform.claude.com) and sends the answer back. The API key stays on the
-server and never reaches the iPad. Answers come from Claude Opus 5.5. If its safety checks decline
+server and never reaches the iPad. Answers come from Claude Sonnet 5.5. If its safety checks decline
 a question, the API retries it on a fallback model that Anthropic picks (the
 `server-side-fallback` beta). API use is billed to your Anthropic account.
 

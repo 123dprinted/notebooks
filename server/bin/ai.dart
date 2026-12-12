@@ -16,7 +16,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-const aiModel = 'claude-opus-5-5';
+/// On trial since 2026-12-12 to see how accurate it is; before that this was
+/// claude-opus-5-5 with effort high.
+const aiModel = 'claude-sonnet-5-5';
+const aiEffort = 'medium';
 
 /// The student sees this when the server has no API key.
 const aiNotSetUp =
@@ -135,8 +138,7 @@ class ClaudeProxy {
       'model': aiModel,
       'max_tokens': 16000,
       'thinking': {'type': 'adaptive'},
-      // Reading handwriting and checking math deserve a careful look.
-      'output_config': {'effort': 'high'},
+      'output_config': {'effort': aiEffort},
       // If a safety check declines the question on this model, the API
       // retries it on a fallback model that Anthropic picks.
       'fallbacks': 'default',
