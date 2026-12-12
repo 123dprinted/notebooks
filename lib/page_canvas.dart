@@ -97,7 +97,17 @@ class PenHold {
   /// How long the pen must stay put before the menu opens.
   static const delay = Duration(milliseconds: 200);
 
-  /// How far (logical px) the pen may wander and still count as held.
+  /// The same just after writing, when a still pen is more likely a period
+  /// or the dot on an i; [writing] is how long "just after" lasts.
+  static const delayWriting = Duration(milliseconds: 500);
+  static const writing = Duration(milliseconds: 1500);
+
+  /// How far (logical px) a pen held still may tremble. Once it has gone
+  /// further, the touch is writing, however small, and never opens the menu.
+  static const still = 3.0;
+
+  /// How far it may go and still count as a tap, or as not having chosen
+  /// anything in the menu.
   static const slop = 8.0;
 }
 
@@ -230,6 +240,9 @@ class _PageCanvasState extends State<PageCanvas> {
   /// the menu.
   bool _holding = false;
 
+  /// When the pen last finished drawing or erasing something here.
+  Duration? _inkTime;
+
   /// When the current touch began and ended, whether it strayed past
   /// [PenHold.slop], and whether it moves the notebook instead of drawing.
   Duration _downTime = Duration.zero;
@@ -340,7 +353,12 @@ class _PageCanvasState extends State<PageCanvas> {
     final last = _lastTap;
     if (last != null && !last.pairs(e.position, e.timeStamp)) _flushTap();
     if (widget.hold != null) {
-      _holdTimer = Timer(PenHold.delay, _startHold);
+      final ink = _inkTime;
+      final writing = ink != null && e.timeStamp - ink < PenHold.writing;
+      _holdTimer = Timer(
+        writing ? PenHold.delayWriting : PenHold.delay,
+        _startHold,
+      );
     }
     _panTouch = widget.settings.panning;
     _panAt = null;
@@ -385,12 +403,13 @@ class _PageCanvasState extends State<PageCanvas> {
       return;
     }
     final downAt = _downAt;
-    if (!_wandered &&
-        downAt != null &&
-        (e.position - downAt).distance > PenHold.slop) {
-      _wandered = true;
-      _holdTimer?.cancel();
-      _holdTimer = null;
+    if (!_wandered && downAt != null) {
+      final strayed = (e.position - downAt).distance;
+      if (strayed > PenHold.still) {
+        _holdTimer?.cancel();
+        _holdTimer = null;
+      }
+      if (strayed > PenHold.slop) _wandered = true;
     }
     if (_panTouch) {
       // Only once the pen has left its spot, so a hold or tap holds still.
@@ -519,6 +538,10 @@ class _PageCanvasState extends State<PageCanvas> {
       last.revert();
       widget.onDoubleTap!();
       return;
+    }
+    if (!panTouch && !cancelled) {
+      // The lift may not have arrived (see _down).
+      _inkTime = _upTime > _downTime ? _upTime : _downTime;
     }
     _flushTap();
     final (commit, revert) = _endTouch(

@@ -47,7 +47,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `lib/radial_menu.dart`: the tool menu ring (`RadialMenu`, `RadialItem`, `radialHit`:
   buttons clockwise from the top). Added 2026-12-11, replacing the toolbar.
 - `lib/notebook_screen.dart`: the tool menu (the user's choices, 2026-12-11): holding the pen
-  still for 0.2 s (`PenHold.delay`, within `PenHold.slop` = 8 px) opens a ring around it;
+  still for 0.2 s (`PenHold.delay`, within `PenHold.still` = 3 px) opens a ring around it. So
+  periods and small digits don't trigger it (2026-12-12), leaving those 3 px rules the menu out
+  for the rest of the touch, and within 1.5 s of writing the hold takes 0.5 s (`delayWriting`);
   `PageCanvas` undoes what the touch did (dot, erasing, box) and forwards the rest of the touch
   to `_menuTrack`/`_menuRelease`. Slide onto a button and lift to pick it; lift without moving
   and the menu stays open for tapping; lift far outside, or tap anywhere off the buttons (the middle too), to close. Just the
