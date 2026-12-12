@@ -187,6 +187,13 @@ class _AiCardState extends State<AiCard> {
     super.initState();
     widget.chat.addListener(_changed);
     _changed();
+    _check();
+  }
+
+  /// An earlier check may have failed, or the server's setup changed.
+  Future<void> _check() async {
+    await widget.chat.ai.check();
+    if (mounted) setState(() {});
   }
 
   @override

@@ -66,6 +66,10 @@ abstract interface class AiHelper {
   String get model;
   set model(String id);
 
+  /// Looks again at what is available; [models], [name] and [isConnected]
+  /// may change.
+  Future<void> check();
+
   /// False until a real AI is connected; the panel then says so.
   bool get isConnected;
 
@@ -100,6 +104,9 @@ class PlaceholderAiHelper implements AiHelper {
 
   @override
   set model(String id) {}
+
+  @override
+  Future<void> check() async {}
 
   @override
   Future<AiAnswer> ask(AiRequest request) async {

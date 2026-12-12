@@ -9,6 +9,8 @@ import 'dart:typed_data';
 import 'package:notebooks/ai.dart';
 import 'package:notebooks/ai_server.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 late Directory tmp;
 late Process server;
@@ -238,6 +240,55 @@ void main() {
     final messages = received.last.$2['messages'] as List;
     final last = (messages[2] as Map)['content'] as List;
     expect([for (final b in last) (b as Map)['type']], ['text']);
+  });
+
+  test('a failed check keeps the local model in the menu', () async {
+    Future<http.Response> Function() server = () async =>
+        http.Response('{"app":"notebooks","ai":true,"local":"Gemma"}', 200);
+    final names = <String?>[];
+    ServerAiHelper helper({String model = 'claude', String? localName}) =>
+        ServerAiHelper(
+          baseUri: Uri.parse('http://notebooks.test/'),
+          client: MockClient((_) => server()),
+          model: model,
+          localName: localName,
+          onLocalChanged: names.add,
+        );
+    List<String> menu(ServerAiHelper ai) => [for (final m in ai.models) m.name];
+
+    final first = helper();
+    await first.check();
+    expect(names, ['Gemma']);
+
+    // The app starts again while the server can't be reached.
+    for (final down in <Future<http.Response> Function()>[
+      () async => throw http.ClientException('offline'),
+      () async => http.Response('', 502),
+    ]) {
+      server = down;
+      final ai = helper(model: 'local', localName: 'Gemma');
+      await ai.check();
+      ai.model = ServerAiHelper.claudeId;
+      expect(menu(ai), ['Claude', 'Gemma']);
+      await first.check();
+      expect(menu(first), ['Claude', 'Gemma']);
+      await expectLater(
+        ai.ask(const AiRequest(history: [], prompt: 'Hi')),
+        throwsA(
+          isA<AiException>().having(
+            (e) => e.message,
+            'message',
+            contains('reach the server'),
+          ),
+        ),
+      );
+    }
+
+    // Once the server says there is none, it goes.
+    server = () async => http.Response('{"app":"notebooks","ai":true}', 200);
+    await first.check();
+    expect(menu(first), ['Claude']);
+    expect(names, ['Gemma', null]);
   });
 
   group('local model', () {

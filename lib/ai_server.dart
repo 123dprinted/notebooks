@@ -16,18 +16,28 @@ class ServerAiHelper implements AiHelper {
     http.Client? client,
     this._model = claudeId,
     this.onModelChanged,
+    this._localName,
+    this.onLocalChanged,
   }) : _api = baseUri.resolve('api/'),
        _client = client ?? http.Client();
 
   static const claudeId = 'claude';
   static const localId = 'local';
 
+  static const _unreachable =
+      'Couldn\'t reach the server. Check your connection and try again.';
+
   /// Called with the new [model] when another one is chosen, to remember it.
   final ValueChanged<String>? onModelChanged;
   String _model;
 
-  /// The local model's name, if the server has one set up.
+  /// The local model's name, if the server has one set up. Remembered from
+  /// last time until the server says otherwise, so that a check that fails
+  /// (offline, server restarting) doesn't take it out of the menu.
   String? _localName;
+
+  /// Called when the server has another local model, or none any more.
+  final ValueChanged<String?>? onLocalChanged;
 
   final Uri _api;
   final http.Client _client;
@@ -63,19 +73,32 @@ class ServerAiHelper implements AiHelper {
     onModelChanged?.call(id);
   }
 
-  /// Asks the server whether Claude is set up. Called at start and again
-  /// before a question while the answer is still "no", so adding the key
-  /// on the server works without reloading the app.
+  /// Asks the server whether Claude and a local model are set up. Called at
+  /// start, when the app returns or the chat opens, and before a question
+  /// while the answer is still "no".
+  @override
   Future<void> check() async {
     try {
       final res = await _client
           .get(_api.resolve('ping'))
           .timeout(const Duration(seconds: 10));
-      final json = res.statusCode == 200 ? jsonDecode(res.body) : null;
+      // The server is down behind its HTTPS proxy: that says nothing.
+      if (res.statusCode >= 500) return;
+      Object? json;
+      try {
+        json = res.statusCode == 200 ? jsonDecode(res.body) : null;
+      } on FormatException {
+        // A page, so not our server.
+      }
       _isNotesServer = json is Map && json['app'] == 'notebooks';
-      _serverHasAi = _isNotesServer && (json as Map)['ai'] == true;
-      final local = _isNotesServer ? (json as Map)['local'] : null;
-      _localName = local is String ? local : null;
+      _serverHasAi = json is Map && _isNotesServer && json['ai'] == true;
+      final local = json is Map ? json['local'] : null;
+      final name = local is String ? local : null;
+      // Another kind of server says nothing about ours.
+      if (_isNotesServer && name != _localName) {
+        _localName = name;
+        onLocalChanged?.call(name);
+      }
     } catch (_) {
       // Offline or no server: leave the last answer as it was.
     }
@@ -85,10 +108,14 @@ class ServerAiHelper implements AiHelper {
   Future<AiAnswer> ask(AiRequest request) async {
     // Which AI answers, even if another is chosen while this one works.
     final model = _model;
-    if (_serverHasAi != true || (model == localId && _localName == null)) {
+    if (!_isNotesServer ||
+        (model == localId ? _localName == null : _serverHasAi != true)) {
       await check();
     }
     final name = this.name;
+    if (_serverHasAi == null) {
+      throw const AiException(_unreachable);
+    }
     if (!_isNotesServer) {
       // Served by something else (e.g. a plain test server): show what would
       // be sent, as before.
@@ -106,9 +133,7 @@ class ServerAiHelper implements AiHelper {
     } on TimeoutException {
       throw AiException('$name took too long to answer. Try again.');
     } catch (_) {
-      throw const AiException(
-        'Couldn\'t reach the server. Check your connection and try again.',
-      );
+      throw const AiException(_unreachable);
     }
     Object? json;
     try {

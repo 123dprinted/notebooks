@@ -32,7 +32,10 @@ Future<void> main() async {
     baseUri: Uri.base,
     model: store.setting<String>('aiModel', ServerAiHelper.claudeId),
     onModelChanged: (id) => store.setSetting('aiModel', id),
+    localName: store.setting<String?>('aiLocalName', null),
+    onLocalChanged: (name) => store.setSetting('aiLocalName', name ?? false),
   )..check();
+  AppLifecycleListener(onResume: ai.check);
   runApp(NotebooksApp(store: store, sync: sync, uiStyle: uiStyle, ai: ai));
 }
 
