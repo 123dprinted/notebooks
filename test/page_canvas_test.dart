@@ -78,8 +78,10 @@ void main() {
     int start,
     int held, [
     List<Offset> path = const [],
+    Offset from = Offset.zero,
+    int rest = 400,
   ]) async {
-    final c = tester.getCenter(find.byType(PageCanvas));
+    final c = tester.getCenter(find.byType(PageCanvas)) + from;
     final g = await tester.createGesture(kind: PointerDeviceKind.stylus);
     await g.down(c, timeStamp: Duration(milliseconds: start));
     const step = 40;
@@ -92,7 +94,7 @@ void main() {
     }
     await tester.pump(Duration(milliseconds: held - step * path.length));
     await g.up(timeStamp: Duration(milliseconds: start + held));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(Duration(milliseconds: rest));
   }
 
   group('lasso', () {
@@ -256,6 +258,40 @@ void main() {
     expect(doubleTaps, 1);
     expect(model.page.strokes, isEmpty);
     expect(actions, isEmpty);
+  });
+
+  testWidgets('a small equals sign is ink', (tester) async {
+    await pump(tester);
+    // Two dashes, 7 px long and 5 px apart, written fast.
+    const dash = [Offset(4, 0), Offset(7, 0)];
+    await touch(tester, 5000, 100, dash, Offset.zero, 120);
+    await touch(tester, 5220, 100, dash, const Offset(0, 5));
+    expect(doubleTaps, 0);
+    expect(model.page.strokes, hasLength(2));
+  });
+
+  testWidgets('a small i is ink', (tester) async {
+    await pump(tester);
+    const stem = [Offset(0, 3), Offset(0, 6)];
+    await touch(tester, 5000, 100, stem, Offset.zero, 120);
+    await touch(tester, 5220, 50, const [], const Offset(0, -4));
+    expect(doubleTaps, 0);
+    expect(model.page.strokes, hasLength(2));
+  });
+
+  testWidgets('a colon right after a letter is ink', (tester) async {
+    await pump(tester);
+    const letter = [Offset(5, 10), Offset(10, 0)];
+    await touch(tester, 5000, 120, letter, Offset.zero, 150);
+    await touch(tester, 5270, 50, const [], const Offset(16, 2), 120);
+    await touch(tester, 5440, 50, const [], const Offset(16, 9));
+    expect(doubleTaps, 0);
+    expect(model.page.strokes, hasLength(3));
+    // After a pause, a double tap works again.
+    await touch(tester, 6500, 50, const [], Offset.zero, 120);
+    await touch(tester, 6670, 50, const [], const Offset(3, 2));
+    expect(doubleTaps, 1);
+    expect(model.page.strokes, hasLength(3));
   });
 
   testWidgets('taps far apart are two dots', (tester) async {

@@ -84,6 +84,14 @@ abstract final class DoubleTap {
 
   /// How close (logical px) the second tap must land to the first.
   static const reach = 14.0;
+
+  /// How far (logical px) the pen may move during a tap. Further is a short
+  /// stroke: the stem of an i, a dash of an equals sign. (While panning
+  /// there is nothing to write, so there [PenHold.slop] is the limit.)
+  static const still = 4.0;
+
+  /// Taps this soon after a stroke are part of the writing (a colon, say).
+  static const writing = Duration(milliseconds: 700);
 }
 
 /// What happens when the pen is held still on a page: the tool menu opens
@@ -281,6 +289,12 @@ class _PageCanvasState extends State<PageCanvas> {
   /// When the pen last finished drawing or erasing something here.
   Duration? _inkTime;
 
+  /// When the pen last finished a stroke, not just a dot.
+  Duration? _strokeTime;
+
+  /// The furthest the current touch got from where it began (logical px).
+  double _strayed = 0;
+
   /// When the current touch began and ended, whether it strayed past
   /// [PenHold.slop], and whether it moves the notebook instead of drawing.
   Duration _downTime = Duration.zero;
@@ -394,6 +408,7 @@ class _PageCanvasState extends State<PageCanvas> {
     _downAt = _lastAt = e.position;
     _downTime = e.timeStamp;
     _wandered = false;
+    _strayed = 0;
     // A touch that can't be the second half of a double tap settles the
     // last tap now, so strokes keep their order.
     final last = _lastTap;
@@ -462,6 +477,7 @@ class _PageCanvasState extends State<PageCanvas> {
     final downAt = _downAt;
     if (!_wandered && downAt != null) {
       final strayed = (e.position - downAt).distance;
+      _strayed = math.max(_strayed, strayed);
       if (strayed > PenHold.still) {
         _holdTimer?.cancel();
         _holdTimer = null;
@@ -606,10 +622,14 @@ class _PageCanvasState extends State<PageCanvas> {
       widget.hold?.end(cancelled ? null : _lastAt);
       return;
     }
+    final stroke = _strokeTime;
+    final writing =
+        !panTouch && stroke != null && _downTime - stroke < DoubleTap.writing;
     final isTap =
         widget.onDoubleTap != null &&
         !cancelled &&
-        !_wandered &&
+        !writing &&
+        _strayed <= (panTouch ? PenHold.slop : DoubleTap.still) &&
         _upTime >= _downTime &&
         _upTime - _downTime <= DoubleTap.tapTime;
     final last = _lastTap;
@@ -631,6 +651,9 @@ class _PageCanvasState extends State<PageCanvas> {
     if (!panTouch && !cancelled) {
       // The lift may not have arrived (see _down).
       _inkTime = _upTime > _downTime ? _upTime : _downTime;
+      if (_activeTool == Tool.pen && _strayed > DoubleTap.still) {
+        _strokeTime = _inkTime;
+      }
     }
     _flushTap();
     final (commit, revert) = _endTouch(

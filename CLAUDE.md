@@ -70,7 +70,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   swipe flips via `_flipTarget`; `_PanHint`
   shows at the bottom and tapping it stops. `PageCanvas` holds each tap's effect back for
   `DoubleTap.gap` (`_Tap`, dots drawn from `_LiveLayer.pending`) so a double tap leaves no ink;
-  taps are ≤ 180 ms, ≤ 14 px apart, ≤ 300 ms between. Picking a tool also stops panning.
+  taps are ≤ 180 ms, ≤ 14 px apart, ≤ 300 ms between. So writing an i, = or : doesn't trigger it
+  (2026-12-12), a tap may move only 4 px (`DoubleTap.still`; 8 while panning) and taps within
+  0.7 s of a pen stroke don't count (`DoubleTap.writing`). Picking a tool also stops panning.
   Safari doesn't expose the Pencil's barrel double-tap, so this is tip taps only. The color panel is a wheel
   with a brightness bar and "Recent" colors (setting `colorHistory`, comma-separated ARGB ints,
   saved when the panel closes); the size panel is the line width slider, or with the eraser
