@@ -64,6 +64,12 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   (`AiDocPage`, JSON `doc`), only when it differs from the last page sent; the server labels it
   "Page from <doc>, page N:". Unlike whole PDFs it also goes to the local model. Document pages
   count toward `aiMaxPictures`.
+  Layout per notebook (2026-12-13, per device, setting `layout/<notebook id>`, JSON from
+  `_layoutJson`): viewer open / document / place / size, each document's exact view (`DocView`:
+  top in pages, left share, zoom; `_docView`) and page, and the AI card's page / minimized /
+  place / size. Saved a second after it stops changing (checked after every build and on each
+  viewer move), on close and when the app is hidden; restored in `initState`; deleted with the
+  notebook.
   Testing tip: Chrome automation can't use the file picker; stub
   `HTMLInputElement.prototype.click` to set `files` from a `DataTransfer`.
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.

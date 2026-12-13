@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -141,6 +142,13 @@ class _NotebookScreenState extends State<NotebookScreen>
   /// The page in view (from 0) of each document the viewer has shown.
   final _docPage = <String, int>{};
 
+  /// Exactly where each document was being read, and how zoomed.
+  final _docView = <String, DocView>{};
+
+  /// The cards' layout as last saved (see [_layoutJson]).
+  String? _savedLayout;
+  Timer? _layoutTimer;
+
   /// The viewer's top-left corner and size; null until it is first shown.
   Offset? _docPos;
   Size? _docSize;
@@ -212,6 +220,7 @@ class _NotebookScreenState extends State<NotebookScreen>
       });
     }
     _remoteSub = _store.remoteChanges.listen(_onRemoteChange);
+    _restoreLayout();
   }
 
   @override
@@ -219,6 +228,7 @@ class _NotebookScreenState extends State<NotebookScreen>
     WidgetsBinding.instance.removeObserver(this);
     _remoteSub?.cancel();
     _save();
+    _saveLayout();
     _penDown.dispose();
     _pinching.dispose();
     _hScroll.dispose();
@@ -238,7 +248,100 @@ class _NotebookScreenState extends State<NotebookScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Save right away when the app is hidden: iPadOS may close it.
-    if (state != AppLifecycleState.resumed) _save();
+    if (state != AppLifecycleState.resumed) {
+      _save();
+      _saveLayout();
+    }
+  }
+
+  // ---- Layout (per notebook, on this device) ----
+
+  /// Where the document viewer and AI card are, what they show, and where
+  /// each document was being read. Kept per device, as screens differ.
+  String get _layoutKey => 'layout/${_notebook.id}';
+
+  String _layoutJson() {
+    List<double>? pair(double? a, double? b) =>
+        a == null || b == null ? null : [_round(a), _round(b)];
+    return jsonEncode({
+      'docs': _docsOpen,
+      'doc': ?_docId,
+      'docPos': ?pair(_docPos?.dx, _docPos?.dy),
+      'docSize': ?pair(_docSize?.width, _docSize?.height),
+      'pages': _docPage,
+      'views': {
+        for (final MapEntry(:key, value: v) in _docView.entries)
+          key: [_round(v.top, 1000), _round(v.left, 1000), _round(v.scale)],
+      },
+      'chat': ?_chatPageId,
+      'chatMin': _chatMinimized,
+      'chatPos': ?pair(_chatPos?.dx, _chatPos?.dy),
+      'chatSize': ?pair(_chatSize?.width, _chatSize?.height),
+    });
+  }
+
+  static double _round(double v, [int by = 10]) => (v * by).round() / by;
+
+  void _restoreLayout() {
+    final text = _store.setting<String?>(_layoutKey, null);
+    if (text == null) return;
+    try {
+      final json = jsonDecode(text) as Map<String, dynamic>;
+      Offset? offset(Object? v) => v is List && v.length == 2
+          ? Offset((v[0] as num).toDouble(), (v[1] as num).toDouble())
+          : null;
+      Size? size(Object? v) => switch (offset(v)) {
+        final o? => Size(o.dx, o.dy),
+        null => null,
+      };
+      final docs = {for (final d in _notebook.docs) d.id};
+      _docsOpen = json['docs'] == true;
+      final doc = json['doc'];
+      if (doc is String && docs.contains(doc)) _docId = doc;
+      _docPos = offset(json['docPos']);
+      _docSize = size(json['docSize']);
+      for (final MapEntry(:key, :value)
+          in (json['pages'] as Map? ?? {}).entries) {
+        if (docs.contains(key) && value is num) {
+          _docPage['$key'] = value.toInt();
+        }
+      }
+      for (final MapEntry(:key, :value)
+          in (json['views'] as Map? ?? {}).entries) {
+        if (docs.contains(key) && value is List && value.length == 3) {
+          final [top, left, scale] = [
+            for (final n in value) (n as num).toDouble(),
+          ];
+          _docView['$key'] = (top: top, left: left, scale: scale);
+        }
+      }
+      final chat = json['chat'];
+      if (chat is String && _pages.any((m) => m.page.id == chat)) {
+        _chatPageId = chat;
+      }
+      _chatMinimized = json['chatMin'] == true;
+      _chatPos = offset(json['chatPos']);
+      _chatSize = size(json['chatSize']);
+    } catch (_) {
+      // An unreadable layout: start with the default one.
+    }
+    _savedLayout = text;
+  }
+
+  /// Saves the layout once it has stayed the same for a moment.
+  void _layoutChanged() {
+    if (_layoutJson() == _savedLayout) return;
+    _layoutTimer?.cancel();
+    _layoutTimer = Timer(const Duration(seconds: 1), _saveLayout);
+  }
+
+  void _saveLayout() {
+    _layoutTimer?.cancel();
+    if (_deletedElsewhere) return;
+    final json = _layoutJson();
+    if (json == _savedLayout) return;
+    _savedLayout = json;
+    _store.setSetting(_layoutKey, json);
   }
 
   // ---- Saving ----
@@ -1143,6 +1246,11 @@ class _NotebookScreenState extends State<NotebookScreen>
           onClose: () => setState(() => _docsOpen = false),
           onShow: (doc) => setState(() => _docId = doc.id),
           page: current == null ? 0 : _docPage[current.id] ?? 0,
+          view: current == null ? null : _docView[current.id],
+          onView: (doc, view) {
+            _docView[doc.id] = view;
+            _layoutChanged();
+          },
           onPage: (doc, page) {
             if (_docPage[doc.id] == page) return;
             // Called while the viewer lays out: update after this frame.
@@ -1554,6 +1662,10 @@ class _NotebookScreenState extends State<NotebookScreen>
       eraserRadius: _eraserSize / _zoom,
       panning: _panning,
     );
+    // Moving, resizing, opening or closing a card: remember it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _layoutChanged();
+    });
     return Scaffold(
       backgroundColor: Look.of(context).desk,
       appBar: AppBar(

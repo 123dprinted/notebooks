@@ -184,6 +184,7 @@ class NoteStore extends ChangeNotifier {
       await deleteDocument(doc.id);
     }
     await _notebooks.delete(notebook.id);
+    await _settings.delete('layout/${notebook.id}');
     await _mark('n/${notebook.id}', deleted: true);
     notifyListeners();
   }

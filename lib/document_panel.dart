@@ -16,6 +16,11 @@ import 'documents.dart';
 import 'floating_card.dart';
 import 'models.dart';
 
+/// Where a document was being read: [top] in pages from the start (2.5 is
+/// halfway down page 3), [left] as a share of the page's width, and the
+/// zoom.
+typedef DocView = ({double top, double left, double scale});
+
 class DocumentCard extends StatelessWidget {
   const DocumentCard({
     super.key,
@@ -36,8 +41,15 @@ class DocumentCard extends StatelessWidget {
     required this.onToggleChat,
     required this.page,
     required this.onPage,
+    this.view,
+    this.onView,
     this.attaching = false,
   });
+
+  /// Where [current] was last read, to show it the same way; and when that
+  /// changes.
+  final DocView? view;
+  final void Function(DocRef doc, DocView view)? onView;
 
   /// The page of [current] in view (from 0), and when it changes.
   final int page;
@@ -123,7 +135,9 @@ class DocumentCard extends StatelessWidget {
                       key: ValueKey(doc.id),
                       file: openFile(doc),
                       startPage: page,
+                      startView: view,
                       onPage: (i) => onPage(doc, i),
+                      onView: (v) => onView?.call(doc, v),
                     ),
             ),
           ],
@@ -269,7 +283,13 @@ class _PdfPages extends StatefulWidget {
     required this.file,
     required this.startPage,
     required this.onPage,
+    this.startView,
+    this.onView,
   });
+
+  /// Exactly where to show, if known (else the top of [startPage]).
+  final DocView? startView;
+  final ValueChanged<DocView>? onView;
 
   final Future<PdfFile?> file;
 
@@ -351,6 +371,13 @@ class _PdfPagesState extends State<_PdfPages> {
       _reported = page;
       widget.onPage(page);
     }
+    if (_placed) {
+      widget.onView?.call((
+        top: (top - _pad) / _extent,
+        left: -_transform.value.getTranslation().x / scale / _viewport.width,
+        scale: scale,
+      ));
+    }
   }
 
   /// Keeps the content filling the view.
@@ -403,8 +430,18 @@ class _PdfPagesState extends State<_PdfPages> {
   void _place() {
     if (_placed || _pdf == null || _viewport == Size.zero) return;
     _placed = true;
-    final page = widget.startPage.clamp(0, _pdf!.pageCount - 1);
-    _transform.value = _clamped(1, 0, -(page * _extent));
+    final view = widget.startView;
+    if (view != null) {
+      final scale = view.scale.clamp(1.0, _maxScale);
+      _transform.value = _clamped(
+        scale,
+        -view.left * _viewport.width * scale,
+        -(_pad + view.top * _extent) * scale,
+      );
+    } else {
+      final page = widget.startPage.clamp(0, _pdf!.pageCount - 1);
+      _transform.value = _clamped(1, 0, -(page * _extent));
+    }
     _track();
   }
 
