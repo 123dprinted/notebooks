@@ -186,9 +186,14 @@ double _distanceToSegment(Offset p, Offset a, Offset b) {
 }
 
 class NotebookPage {
-  NotebookPage({required this.id, List<Stroke>? strokes, List<AiTurn>? chat})
-    : strokes = strokes ?? <Stroke>[],
-      chat = chat ?? <AiTurn>[];
+  NotebookPage({
+    required this.id,
+    List<Stroke>? strokes,
+    List<AiTurn>? chat,
+    List<String>? chatDocs,
+  }) : strokes = strokes ?? <Stroke>[],
+       chat = chat ?? <AiTurn>[],
+       chatDocs = chatDocs ?? <String>[];
 
   final String id;
   final List<Stroke> strokes;
@@ -197,10 +202,15 @@ class NotebookPage {
   /// synced with the page.
   final List<AiTurn> chat;
 
+  /// The notebook's documents ([DocRef.id]) that this page's conversation
+  /// sends along, so the AI can read them (e.g. a review to grade against).
+  final List<String> chatDocs;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'strokes': [for (final s in strokes) s.toJson()],
     if (chat.isNotEmpty) 'ai': [for (final t in chat) t.toJson()],
+    if (chatDocs.isNotEmpty) 'aiDocs': chatDocs,
   };
 
   factory NotebookPage.fromJson(Map<String, dynamic> json) => NotebookPage(
@@ -213,6 +223,45 @@ class NotebookPage {
       for (final t in json['ai'] as List? ?? const [])
         AiTurn.fromJson((t as Map).cast<String, dynamic>()),
     ],
+    chatDocs: [for (final d in json['aiDocs'] as List? ?? const []) '$d'],
+  );
+}
+
+/// A document (PDF) attached to a notebook, such as a review downloaded from
+/// Canvas. The notebook keeps these details; the file itself is stored and
+/// synced separately (record `d/<id>`), as it can be megabytes.
+class DocRef {
+  const DocRef({
+    required this.id,
+    required this.name,
+    required this.pages,
+    required this.size,
+  });
+
+  final String id;
+
+  /// The file's name, e.g. "Exam 2 review.pdf".
+  final String name;
+  final int pages;
+
+  /// In bytes.
+  final int size;
+
+  DocRef renamed(String name) =>
+      DocRef(id: id, name: name, pages: pages, size: size);
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'pages': pages,
+    'size': size,
+  };
+
+  factory DocRef.fromJson(Map<String, dynamic> json) => DocRef(
+    id: json['id'] as String,
+    name: json['name'] as String? ?? 'Document',
+    pages: (json['pages'] as num?)?.toInt() ?? 0,
+    size: (json['size'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -370,7 +419,8 @@ class Notebook {
     required this.pageIds,
     required this.createdAt,
     required this.updatedAt,
-  });
+    List<DocRef>? docs,
+  }) : docs = docs ?? <DocRef>[];
 
   final String id;
   String name;
@@ -380,6 +430,9 @@ class Notebook {
   final int createdAt;
   int updatedAt;
 
+  /// Attached documents, in the order they were added.
+  final List<DocRef> docs;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -388,6 +441,7 @@ class Notebook {
     'pageIds': pageIds,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
+    if (docs.isNotEmpty) 'docs': [for (final d in docs) d.toJson()],
   };
 
   factory Notebook.fromJson(Map<String, dynamic> json) => Notebook(
@@ -398,5 +452,9 @@ class Notebook {
     pageIds: [for (final id in json['pageIds'] as List) id as String],
     createdAt: (json['createdAt'] as num).toInt(),
     updatedAt: (json['updatedAt'] as num).toInt(),
+    docs: [
+      for (final d in json['docs'] as List? ?? const [])
+        DocRef.fromJson((d as Map).cast<String, dynamic>()),
+    ],
   );
 }

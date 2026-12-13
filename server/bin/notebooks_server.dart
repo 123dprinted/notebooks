@@ -5,7 +5,8 @@
 //   notebooks_server --web build/web --data ~/notebooks-data [--port 8780]
 //
 // Storage: one JSON file per record, <data>/<kind>/<id>.json, where kind is
-// `n` (notebook) or `p` (page). Each file holds {"t": changed-at ms,
+// `n` (notebook), `p` (page) or `d` (an attached document: {"id", "pdf":
+// base64}). Each file holds {"t": changed-at ms,
 // "d": deleted?, "body": the notebook or page JSON}. Deleted records stay as
 // small markers ("tombstones") so other devices learn about the deletion.
 //
@@ -18,7 +19,10 @@
 //                                 the stored copy; otherwise 409 {"t": stored}
 //   POST /api/ai                  ask Claude, or a local model, about a
 //                                 selection (see ai.dart and local_model.dart); {"text": answer} or
-//                                 {"error": message for the student}
+//                                 {"error": message for the student}. Claude
+//                                 also reads the documents listed in
+//                                 "documents": [{"id", "name"}], taken from
+//                                 the stored `d` records.
 //
 // Ask AI: the Claude API key stays on this server and never reaches the
 // browser. It is read from the ANTHROPIC_API_KEY environment variable, or
@@ -32,13 +36,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'ai.dart';
 import 'local_model.dart';
 
 const _maxBody = 32 * 1024 * 1024;
 final _idPattern = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
-const _kinds = {'n', 'p'};
+const _kinds = {'n', 'p', 'd'};
 
 Future<void> main(List<String> args) async {
   final options = _parseArgs(args);
@@ -226,16 +231,16 @@ class NotesServer {
   /// too large or not JSON.
   Future<(Object?,)?> _readJson(HttpRequest request) async {
     final res = request.response;
-    final bytes = <int>[];
+    final bytes = BytesBuilder(copy: false);
     await for (final chunk in request) {
-      bytes.addAll(chunk);
+      bytes.add(chunk);
       if (bytes.length > _maxBody) {
         _send(res, 413, {'error': 'too large'});
         return null;
       }
     }
     try {
-      return (jsonDecode(utf8.decode(bytes)),);
+      return (jsonDecode(utf8.decode(bytes.takeBytes())),);
     } on FormatException {
       _send(res, 400, {'error': 'invalid JSON'});
       return null;
@@ -255,8 +260,44 @@ class NotesServer {
       _send(res, 503, {'error': aiNotSetUp});
       return;
     }
-    final (status, reply) = await ai.ask(question);
+    final documents = await _documents(question);
+    if (documents == null) {
+      _send(res, 409, {
+        'error':
+            'A document hasn\'t reached the server yet. Check your '
+            'connection and try again.',
+      });
+      return;
+    }
+    final (status, reply) = await ai.ask(question, documents: documents);
     _send(res, status, reply);
+  }
+
+  /// The PDFs a question lists under "documents", read from their stored
+  /// records; null if one isn't here (not synced yet, or deleted).
+  Future<List<AiDocument>?> _documents(Object? question) async {
+    final list = question is Map ? question['documents'] : null;
+    if (list is! List) return const [];
+    final documents = <AiDocument>[];
+    for (final item in list.take(maxDocuments)) {
+      final id = item is Map ? item['id'] : null;
+      final name = item is Map ? item['name'] : null;
+      if (id is! String || !_idPattern.hasMatch(id)) return null;
+      try {
+        final rec = jsonDecode(
+          await File('${_data.path}/d/$id.json').readAsString(),
+        );
+        final body = rec is Map && rec['d'] != true ? rec['body'] : null;
+        final pdf = body is Map ? body['pdf'] : null;
+        if (pdf is! String) return null;
+        documents.add((name: name is String ? name : 'Document', pdf: pdf));
+      } on FileSystemException {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+    return documents;
   }
 
   /// A local model can take minutes, and browsers give up on a connection

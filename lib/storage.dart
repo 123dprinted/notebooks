@@ -14,8 +14,12 @@ typedef SyncMeta = ({int t, bool deleted, bool dirty});
 /// Saves notebooks in the browser's IndexedDB through Hive.
 /// Notebook details and each page's strokes are stored as JSON strings.
 ///
+/// Attached documents (PDFs) are kept as bytes in the `docs` box, which is
+/// lazy: a file is only read when it is opened or sent.
+///
 /// For syncing (see `sync.dart`), every record also has a [SyncMeta] in the
-/// `sync` box, keyed `n/<id>` for a notebook and `p/<id>` for a page. Local
+/// `sync` box, keyed `n/<id>` for a notebook, `p/<id>` for a page and `d/<id>`
+/// for a document. Local
 /// saves and deletes mark the record dirty; the sync sends it and clears the
 /// mark. Deleted records keep their entry so the deletion reaches the server.
 class NoteStore extends ChangeNotifier {
@@ -25,6 +29,7 @@ class NoteStore extends ChangeNotifier {
   final String boxPrefix;
   late Box<String> _notebooks;
   late Box<String> _pages;
+  late LazyBox<Uint8List> _docs;
   late Box<dynamic> _settings;
   late Box<List<dynamic>> _sync;
 
@@ -33,13 +38,14 @@ class NoteStore extends ChangeNotifier {
   /// Called after every local change, so the sync can send it soon.
   VoidCallback? onLocalChange;
 
-  /// Keys (`n/<id>`, `p/<id>`) of records just replaced by the sync with a
+  /// Keys (`n/<id>`, `p/<id>`, `d/<id>`) of records just replaced by the sync with a
   /// newer copy from another device, so an open notebook can reload them.
   Stream<String> get remoteChanges => _remoteChanges.stream;
 
   Future<void> init() async {
     _notebooks = await Hive.openBox<String>('${boxPrefix}notebooks');
     _pages = await Hive.openBox<String>('${boxPrefix}pages');
+    _docs = await Hive.openLazyBox<Uint8List>('${boxPrefix}docs');
     _settings = await Hive.openBox<dynamic>('${boxPrefix}settings');
     _sync = await Hive.openBox<List<dynamic>>('${boxPrefix}sync');
     // Records saved before syncing existed: send them, unless the server
@@ -79,9 +85,16 @@ class NoteStore extends ChangeNotifier {
         key: (t: t, deleted: d, dirty: dirty),
   };
 
+  /// Whether [key]'s latest change still has to reach the server.
+  bool isDirty(String key) => _sync.get(key)?[2] == true;
+
   /// The JSON to send for [key], or null if it isn't stored here.
-  Map<String, dynamic>? exportRecord(String key) {
+  Future<Map<String, dynamic>?> exportRecord(String key) async {
     final id = key.substring(2);
+    if (key.startsWith('d/')) {
+      final bytes = await _docs.get(id);
+      return bytes == null ? null : {'id': id, 'pdf': base64Encode(bytes)};
+    }
     final json = key.startsWith('n/') ? _notebooks.get(id) : _pages.get(id);
     return json == null ? null : jsonDecode(json) as Map<String, dynamic>;
   }
@@ -101,11 +114,20 @@ class NoteStore extends ChangeNotifier {
     Map<String, dynamic>? body,
   }) async {
     final id = key.substring(2);
-    final box = key.startsWith('n/') ? _notebooks : _pages;
-    if (deleted || body == null) {
-      await box.delete(id);
+    if (key.startsWith('d/')) {
+      final pdf = body?['pdf'];
+      if (deleted || pdf is! String) {
+        await _docs.delete(id);
+      } else {
+        await _docs.put(id, base64Decode(pdf));
+      }
     } else {
-      await box.put(id, jsonEncode(body));
+      final box = key.startsWith('n/') ? _notebooks : _pages;
+      if (deleted || body == null) {
+        await box.delete(id);
+      } else {
+        await box.put(id, jsonEncode(body));
+      }
     }
     await _sync.put(key, [t, deleted, false]);
     _remoteChanges.add(key);
@@ -158,6 +180,9 @@ class NoteStore extends ChangeNotifier {
     for (final id in notebook.pageIds) {
       await deletePage(id);
     }
+    for (final doc in notebook.docs) {
+      await deleteDocument(doc.id);
+    }
     await _notebooks.delete(notebook.id);
     await _mark('n/${notebook.id}', deleted: true);
     notifyListeners();
@@ -179,6 +204,20 @@ class NoteStore extends ChangeNotifier {
     await _mark('p/$id', deleted: true);
   }
 
+  /// An attached document's file, or null if it isn't on this device (yet:
+  /// a sync may still bring it).
+  Future<Uint8List?> loadDocument(String id) => _docs.get(id);
+
+  Future<void> saveDocument(String id, Uint8List bytes) async {
+    await _docs.put(id, bytes);
+    await _mark('d/$id');
+  }
+
+  Future<void> deleteDocument(String id) async {
+    await _docs.delete(id);
+    await _mark('d/$id', deleted: true);
+  }
+
   T setting<T>(String key, T fallback) {
     final value = _settings.get(key);
     return value is T ? value : fallback;
@@ -188,6 +227,10 @@ class NoteStore extends ChangeNotifier {
       _settings.put(key, value);
 
   // ---- Backup ----
+  //
+  // Backups hold the notebooks and pages, not attached documents' files
+  // (which can be large and are easy to download again): a restored
+  // notebook lists them, and their files come back with a sync.
 
   String exportJson() {
     return jsonEncode({

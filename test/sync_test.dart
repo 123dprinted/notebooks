@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:notebooks/models.dart';
 import 'package:notebooks/storage.dart';
@@ -29,10 +30,9 @@ Future<NoteStore> device() async {
   return store;
 }
 
-Stroke line(double y) =>
-    Stroke(color: 0xFF000000, width: 3)
-      ..add(10, y, 0.5)
-      ..add(200, y, 0.5);
+Stroke line(double y) => Stroke(color: 0xFF000000, width: 3)
+  ..add(10, y, 0.5)
+  ..add(200, y, 0.5);
 
 void main() {
   setUpAll(() async {
@@ -159,6 +159,42 @@ void main() {
     await SyncService(c, baseUri: base).sync();
     expect(c.loadNotebook(nb.id), isNull);
   });
+
+  test(
+    'an attached document reaches the other device, and its removal',
+    () async {
+      final a = await device(), b = await device();
+      final syncA = SyncService(a, baseUri: base);
+      final syncB = SyncService(b, baseUri: base);
+      final nb = await a.createNotebook(
+        name: 'CprE 281',
+        color: 0xFF3F51B5,
+        paper: PaperStyle.ruled,
+      );
+      final pdf = Uint8List.fromList(utf8.encode('%PDF-1.7 a review'));
+      const doc = DocRef(id: 'review1', name: 'Review.pdf', pages: 3, size: 17);
+      await a.saveDocument(doc.id, pdf);
+      nb.docs.add(doc);
+      await a.saveNotebook(nb);
+      final page = a.loadPage(nb.pageIds.first)..chatDocs.add(doc.id);
+      await a.savePage(page);
+      expect(a.isDirty('d/${doc.id}'), isTrue);
+
+      await syncA.syncNow();
+      expect(a.isDirty('d/${doc.id}'), isFalse);
+      await syncB.sync();
+      final onB = b.loadNotebook(nb.id)!;
+      expect(onB.docs.single.name, 'Review.pdf');
+      expect(onB.docs.single.pages, 3);
+      expect(b.loadPage(nb.pageIds.first).chatDocs, [doc.id]);
+      expect(await b.loadDocument(doc.id), pdf);
+
+      await b.deleteDocument(doc.id);
+      await syncB.sync();
+      await syncA.sync();
+      expect(await a.loadDocument(doc.id), isNull);
+    },
+  );
 
   test('changes made offline wait and are sent later', () async {
     final a = await device();

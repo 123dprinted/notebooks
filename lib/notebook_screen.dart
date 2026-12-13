@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'ai.dart';
 import 'ai_panel.dart';
 import 'app_theme.dart';
+import 'document_panel.dart';
+import 'documents.dart';
 import 'editing.dart';
 import 'models.dart';
 import 'page_canvas.dart';
@@ -61,11 +63,20 @@ class NotebookScreen extends StatefulWidget {
     required this.store,
     required this.notebook,
     this.ai = const PlaceholderAiHelper(),
+    this.documents,
+    this.syncNow,
   });
 
   final NoteStore store;
   final Notebook notebook;
   final AiHelper ai;
+
+  /// Picks and shows PDFs; null where there is no browser (tests).
+  final DocumentTools? documents;
+
+  /// Syncs right away (to get an attached document to the server before
+  /// Claude is asked about it); null without a sync server.
+  final Future<void> Function()? syncNow;
 
   @override
   State<NotebookScreen> createState() => _NotebookScreenState();
@@ -120,6 +131,19 @@ class _NotebookScreenState extends State<NotebookScreen>
   /// The card's top-left corner and size; null until it is first shown.
   Offset? _chatPos;
   Size? _chatSize;
+
+  /// Whether the document viewer is open, and which document it shows.
+  bool _docsOpen = false;
+  String? _docId;
+  bool _attaching = false;
+
+  /// The viewer's top-left corner and size; null until it is first shown.
+  Offset? _docPos;
+  Size? _docSize;
+
+  /// Opened documents, by id; a null result means the file isn't on this
+  /// device yet (tried again when a sync brings it).
+  final _pdfFiles = <String, Future<PdfFile?>>{};
 
   /// The tool menu's center (in the body's coordinates); null when closed.
   Offset? _menuAt;
@@ -201,6 +225,9 @@ class _NotebookScreenState extends State<NotebookScreen>
     for (final chat in _chats.values) {
       chat.dispose();
     }
+    for (final file in _pdfFiles.values) {
+      file.then((pdf) => pdf?.dispose(), onError: (_) {});
+    }
     super.dispose();
   }
 
@@ -241,7 +268,13 @@ class _NotebookScreenState extends State<NotebookScreen>
   void _onRemoteChange(String key) {
     if (!mounted) return;
     final id = key.substring(2);
-    if (key.startsWith('p/')) {
+    if (key.startsWith('d/')) {
+      // A document's file arrived (or went): open it afresh.
+      if (_pdfFiles.remove(id) case final old?) {
+        old.then((pdf) => pdf?.dispose(), onError: (_) {});
+        setState(() {});
+      }
+    } else if (key.startsWith('p/')) {
       final model = _modelFor(id);
       if (model == null || _dirtyPages.contains(id) || _penDown.value) return;
       final fresh = _store.loadPage(id);
@@ -277,7 +310,9 @@ class _NotebookScreenState extends State<NotebookScreen>
           ..paper = fresh.paper
           ..updatedAt = fresh.updatedAt
           ..pageIds.clear()
-          ..pageIds.addAll(fresh.pageIds);
+          ..pageIds.addAll(fresh.pageIds)
+          ..docs.clear()
+          ..docs.addAll(fresh.docs);
         _pages
           ..clear()
           ..addAll([
@@ -783,6 +818,8 @@ class _NotebookScreenState extends State<NotebookScreen>
       () => AiChat(
         page: page,
         ai: widget.ai,
+        documents: () => _notebook.docs,
+        prepareDocuments: _uploadDocuments,
         onChanged: () {
           final m = mounted ? _modelFor(id) : null;
           if (m != null) {
@@ -823,6 +860,254 @@ class _NotebookScreenState extends State<NotebookScreen>
         _chatMinimized = false;
       }
     });
+  }
+
+  // ---- Documents ----
+
+  void _toggleDocs() => setState(() => _docsOpen = !_docsOpen);
+
+  Future<PdfFile?> _openPdf(DocRef doc) =>
+      _pdfFiles.putIfAbsent(doc.id, () async {
+        final tools = widget.documents;
+        if (tools == null) {
+          throw const DocumentException('PDFs can only be shown in the app.');
+        }
+        final bytes = await _store.loadDocument(doc.id);
+        return bytes == null ? null : tools.open(bytes);
+      });
+
+  void _notebookChanged() {
+    _notebookDirty = true;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), _save);
+  }
+
+  void _say(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Picks a PDF, keeps it with the notebook, shows it, and has the AI
+  /// chat of the page in view send it along.
+  Future<void> _attachDocument() async {
+    final tools = widget.documents;
+    if (tools == null || _attaching) return;
+    final PickedFile? picked;
+    try {
+      picked = await tools.pickPdf();
+    } catch (_) {
+      if (mounted) _say('That file couldn\'t be opened.');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    if (picked.bytes.length > maxDocumentBytes) {
+      _say(
+        'That PDF is ${formatBytes(picked.bytes.length)}; the most is '
+        '${formatBytes(maxDocumentBytes)}.',
+      );
+      return;
+    }
+    setState(() => _attaching = true);
+    try {
+      // Opening it checks that it is a PDF Claude can read, and counts pages.
+      final pdf = await tools.open(picked.bytes);
+      final pages = pdf.pageCount;
+      if (pages > maxDocumentPages) {
+        pdf.dispose();
+        throw const DocumentException(
+          'That PDF has more than $maxDocumentPages pages, more than Claude '
+          'can read at once.',
+        );
+      }
+      final doc = DocRef(
+        id: newId(),
+        name: picked.name,
+        pages: pages,
+        size: picked.bytes.length,
+      );
+      await _store.saveDocument(doc.id, picked.bytes);
+      if (!mounted) {
+        pdf.dispose();
+        return;
+      }
+      _pdfFiles[doc.id] = Future.value(pdf);
+      final model = _pages.isEmpty ? null : _pages[_pageInView];
+      setState(() {
+        _notebook.docs.add(doc);
+        _docId = doc.id;
+        _docsOpen = true;
+      });
+      _notebookChanged();
+      if (model != null) {
+        _setInChat(model, doc, true);
+        _say(
+          'Attached. Page ${_pages.indexOf(model) + 1}\'s AI chat will send '
+          'it to Claude.',
+        );
+      }
+    } on DocumentException catch (e) {
+      if (mounted) _say(e.message);
+    } catch (e) {
+      if (mounted) _say('Couldn\'t attach the PDF: $e');
+    } finally {
+      if (mounted) setState(() => _attaching = false);
+    }
+  }
+
+  void _setInChat(PageModel model, DocRef doc, bool include) {
+    final chat = _chatFor(model);
+    if (chat.busy) return;
+    chat.setIncluded(doc.id, include);
+    setState(() {});
+  }
+
+  Future<void> _renameDocument(DocRef doc) async {
+    final controller = TextEditingController(text: documentTitle(doc.name));
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Rename document'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Name'),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('Rename'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    final trimmed = name?.trim() ?? '';
+    if (trimmed.isEmpty || !mounted) return;
+    final i = _notebook.docs.indexWhere((d) => d.id == doc.id);
+    if (i < 0) return;
+    setState(() => _notebook.docs[i] = doc.renamed(trimmed));
+    _notebookChanged();
+  }
+
+  Future<void> _removeDocument(DocRef doc) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove "${documentTitle(doc.name)}"?'),
+        content: const Text(
+          'It is removed from this notebook on all your devices. Your pages '
+          'and AI chats stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _notebook.docs.removeWhere((d) => d.id == doc.id);
+      if (_docId == doc.id) _docId = null;
+    });
+    _pdfFiles.remove(doc.id)?.then((pdf) => pdf?.dispose(), onError: (_) {});
+    _notebookChanged();
+    _save();
+    await _store.deleteDocument(doc.id);
+    // Chats that sent it just skip it now.
+    for (final chat in _chats.values) {
+      chat.reloaded();
+    }
+  }
+
+  /// Before a question that sends [docs]: the server reads them from its own
+  /// copy, so any not uploaded yet go now.
+  Future<void> _uploadDocuments(List<DocRef> docs) async {
+    bool waiting() => docs.any((d) => _store.isDirty('d/${d.id}'));
+    if (!waiting()) return;
+    final syncNow = widget.syncNow;
+    if (syncNow != null) {
+      try {
+        await syncNow();
+      } catch (_) {
+        // Said below.
+      }
+    }
+    if (waiting()) {
+      throw const AiException(
+        'Your document hasn\'t reached the server yet. Check your '
+        'connection and try again.',
+      );
+    }
+  }
+
+  /// The document viewer, floating over the pages.
+  List<Widget> _docOverlay() {
+    if (!_docsOpen || _viewport == Size.zero) return const [];
+    final docs = _notebook.docs;
+    final current =
+        docs.where((d) => d.id == _docId).firstOrNull ?? docs.firstOrNull;
+    const margin = 8.0;
+    final maxW = math.max(0.0, _viewport.width - 2 * margin);
+    final maxH = math.max(0.0, _viewport.height - 2 * margin);
+    final size = Size(
+      (_docSize?.width ?? 440).clamp(math.min(260.0, maxW), maxW),
+      (_docSize?.height ?? 600).clamp(math.min(220.0, maxH), maxH),
+    );
+    final start = _docPos ?? const Offset(16, 16);
+    final pos = Offset(
+      start.dx.clamp(
+        margin,
+        math.max(margin, _viewport.width - size.width - margin),
+      ),
+      start.dy.clamp(
+        margin,
+        math.max(margin, _viewport.height - size.height - margin),
+      ),
+    );
+    _docPos = pos;
+    _docSize = size;
+    final model = _pages.isEmpty ? null : _pages[_pageInView];
+    return [
+      Positioned(
+        left: pos.dx,
+        top: pos.dy,
+        width: size.width,
+        height: size.height,
+        child: DocumentCard(
+          docs: docs,
+          current: current,
+          openFile: _openPdf,
+          size: size,
+          attaching: _attaching,
+          onResize: (size) => setState(() => _docSize = size),
+          onResizeBy: (delta) => setState(() => _docSize = _docSize! + delta),
+          onDrag: (delta) => setState(() => _docPos = _docPos! + delta),
+          onClose: () => setState(() => _docsOpen = false),
+          onShow: (doc) => setState(() => _docId = doc.id),
+          onAttach: _attachDocument,
+          onRemove: _removeDocument,
+          onRename: _renameDocument,
+          chatPage: model == null ? 1 : _pages.indexOf(model) + 1,
+          inChat: (doc) => model?.page.chatDocs.contains(doc.id) ?? false,
+          onToggleChat: (doc) {
+            if (model == null) return;
+            _setInChat(model, doc, !model.page.chatDocs.contains(doc.id));
+          },
+        ),
+      ),
+    ];
   }
 
   /// The AI card (or its bubble), floating over the pages.
@@ -1103,6 +1388,15 @@ class _NotebookScreenState extends State<NotebookScreen>
         },
       ),
       RadialItem(
+        label: 'Documents',
+        icon: const Icon(Icons.description_outlined),
+        selected: _docsOpen,
+        onPick: () {
+          _toggleDocs();
+          _closeMenu();
+        },
+      ),
+      RadialItem(
         label: _fingerDraws ? 'Fingers draw' : 'Fingers scroll',
         icon: const Icon(Icons.touch_app),
         selected: _fingerDraws,
@@ -1218,6 +1512,16 @@ class _NotebookScreenState extends State<NotebookScreen>
         ),
         actions: [
           IconButton(
+            tooltip: 'Documents',
+            isSelected: _docsOpen,
+            onPressed: _toggleDocs,
+            icon: Badge(
+              isLabelVisible: _notebook.docs.isNotEmpty,
+              label: Text('${_notebook.docs.length}'),
+              child: const Icon(Icons.description_outlined),
+            ),
+          ),
+          IconButton(
             tooltip: 'Tools (or hold the pen still on the page)',
             onPressed: () => _menuAt == null
                 ? _openMenu(_viewport.center(Offset.zero), tracking: false)
@@ -1273,6 +1577,7 @@ class _NotebookScreenState extends State<NotebookScreen>
             key: _bodyKey,
             children: [
               Positioned.fill(child: listener),
+              ..._docOverlay(),
               ..._aiOverlay(),
               ..._menuOverlay(settings),
             ],

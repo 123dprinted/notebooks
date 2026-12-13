@@ -4,13 +4,11 @@
 // selection is attached to the next question, so the AI sees your latest
 // work; questions without one are follow-ups.
 
-import 'dart:math' as math;
-
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'ai.dart';
+import 'floating_card.dart';
 import 'markdown_text.dart';
 import 'models.dart';
 
@@ -21,10 +19,25 @@ const aiAccent = Color(0xFFD97757);
 /// as the notebook is open, so a reply that arrives while the card is
 /// closed or showing another page still lands in the right place.
 class AiChat extends ChangeNotifier {
-  AiChat({required this.page, required this.ai, required this.onChanged});
+  AiChat({
+    required this.page,
+    required this.ai,
+    required this.onChanged,
+    this.documents = _none,
+    this.prepareDocuments,
+  });
+
+  static List<DocRef> _none() => const [];
 
   final NotebookPage page;
   final AiHelper ai;
+
+  /// The notebook's attached documents (they can change while open).
+  final List<DocRef> Function() documents;
+
+  /// Makes sure the server has these documents before a question that
+  /// sends them; throws an [AiException] if it can't.
+  final Future<void> Function(List<DocRef> docs)? prepareDocuments;
 
   /// The conversation changed and the page should be saved.
   final VoidCallback onChanged;
@@ -41,6 +54,24 @@ class AiChat extends ChangeNotifier {
   bool unread = false;
 
   List<AiTurn> get turns => page.chat;
+
+  /// The notebook's documents that this conversation sends along.
+  List<DocRef> get included => [
+    for (final doc in documents())
+      if (page.chatDocs.contains(doc.id)) doc,
+  ];
+
+  /// What the next question will actually send: nothing if the chosen AI
+  /// can't read documents.
+  List<DocRef> get sending => ai.readsDocuments ? included : const [];
+
+  /// Turns sending [id] with this conversation's questions on or off.
+  void setIncluded(String id, bool include) {
+    page.chatDocs.remove(id);
+    if (include) page.chatDocs.add(id);
+    notifyListeners();
+    onChanged();
+  }
 
   void attach(AiImage image) {
     pending = image;
@@ -67,9 +98,19 @@ class AiChat extends ChangeNotifier {
     input.clear();
     notifyListeners();
     onChanged();
+    final docs = sending;
     try {
+      if (docs.isNotEmpty) await prepareDocuments?.call(docs);
       final answer = await ai.ask(
-        AiRequest(image: image, history: history, prompt: prompt),
+        AiRequest(
+          image: image,
+          history: history,
+          prompt: prompt,
+          documents: docs,
+          instructions: docs.isEmpty
+              ? aiInstructions
+              : '$aiInstructions\n\n$aiDocumentInstructions',
+        ),
       );
       page.chat.add(AiTurn.assistant(answer.text, by: by, stats: answer.stats));
       unread = true;
@@ -147,41 +188,6 @@ class _AiCardState extends State<AiCard> {
   final _scroll = ScrollController();
   int _shownTurns = -1;
 
-  /// Fingers on the card, for pinch-to-resize.
-  final _touches = <int, Offset>{};
-  Size? _pinchSize;
-  double _pinchSpan = 1;
-
-  bool get _pinching => _pinchSize != null;
-
-  void _touchDown(PointerDownEvent e) {
-    if (e.kind != PointerDeviceKind.touch) return;
-    _touches[e.pointer] = e.position;
-    if (_touches.length == 2) {
-      final [a, b] = _touches.values.toList();
-      setState(() {
-        _pinchSize = widget.size;
-        _pinchSpan = math.max((a - b).distance, 1);
-      });
-    }
-  }
-
-  void _touchMove(PointerMoveEvent e) {
-    if (!_touches.containsKey(e.pointer)) return;
-    _touches[e.pointer] = e.position;
-    final start = _pinchSize;
-    if (start == null || _touches.length < 2) return;
-    final [a, b, ...] = _touches.values.toList();
-    widget.onResize(start * ((a - b).distance / _pinchSpan));
-  }
-
-  void _touchUp(PointerEvent e) {
-    _touches.remove(e.pointer);
-    if (_touches.length < 2 && _pinching) {
-      setState(() => _pinchSize = null);
-    }
-  }
-
   @override
   void initState() {
     super.initState();
@@ -255,289 +261,300 @@ class _AiCardState extends State<AiCard> {
 
   @override
   Widget build(BuildContext context) {
+    return FloatingFrame(
+      size: widget.size,
+      onResize: widget.onResize,
+      onResizeBy: widget.onResizeBy,
+      builder: _content,
+    );
+  }
+
+  Widget _content(BuildContext context, bool pinching) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final chat = widget.chat;
     final pending = chat.pending;
-    final cardShape = theme.cardTheme.shape;
-    final card = Material(
-      elevation: 10,
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: cardShape is RoundedRectangleBorder
-            ? cardShape.borderRadius
-            : BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: SizedBox.fromSize(
-        size: widget.size,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Header: drag it to move the card.
-            GestureDetector(
-              onPanUpdate: (d) {
-                if (!_pinching) widget.onDrag(d.delta);
-              },
-              child: Container(
-                color: scheme.surfaceContainerHigh,
-                padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-                child: Row(
-                  children: [
-                    const SizedBox(width: 4),
-                    const Icon(Icons.auto_awesome, color: aiAccent, size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            chat.ai.name,
-                            style: theme.textTheme.titleMedium,
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            'Page ${widget.pageNumber}',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+    final docs = chat.documents();
+    final sendsDocs = chat.sending.isNotEmpty;
+    final quickPrompts = [if (sendsDocs) aiGradePrompt, ...aiQuickPrompts];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Header: drag it to move the card.
+        GestureDetector(
+          onPanUpdate: (d) {
+            if (!pinching) widget.onDrag(d.delta);
+          },
+          child: Container(
+            color: scheme.surfaceContainerHigh,
+            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+            child: Row(
+              children: [
+                const SizedBox(width: 4),
+                const Icon(Icons.auto_awesome, color: aiAccent, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        chat.ai.name,
+                        style: theme.textTheme.titleMedium,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    if (!chat.ai.isConnected)
-                      Tooltip(
-                        message: '${chat.ai.name} isn\'t set up on the server',
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Icon(Icons.link_off, color: scheme.error),
-                        ),
-                      ),
-                    PopupMenuButton<String>(
-                      tooltip: 'More',
-                      icon: const Icon(Icons.more_vert),
-                      onSelected: (choice) {
-                        if (choice == 'clear') {
-                          _confirmClear();
-                        } else {
-                          setState(() => chat.ai.model = choice);
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        if (chat.ai.models.length > 1) ...[
-                          for (final model in chat.ai.models)
-                            CheckedPopupMenuItem(
-                              value: model.id,
-                              enabled: !chat.busy,
-                              checked: model.id == chat.ai.model,
-                              child: Text(
-                                model.experimental
-                                    ? '${model.name} (experimental)'
-                                    : model.name,
-                              ),
-                            ),
-                          const PopupMenuDivider(),
-                        ],
-                        PopupMenuItem(
-                          value: 'clear',
-                          enabled: chat.turns.isNotEmpty && !chat.busy,
-                          child: const Text('Clear conversation'),
-                        ),
-                      ],
-                    ),
-                    IconButton(
-                      tooltip: 'Minimize',
-                      onPressed: widget.onMinimize,
-                      icon: const Icon(Icons.remove),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: widget.onClose,
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                controller: _scroll,
-                // Two fingers on the card resize it instead of scrolling.
-                physics: _pinching
-                    ? const NeverScrollableScrollPhysics()
-                    : null,
-                padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-                children: [
-                  if (chat.turns.isEmpty && pending == null && !chat.busy)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(
-                        'Select part of the page with the select tool and '
-                        'tap the ✦ badge to ask about it. Keep writing '
-                        'whenever you like; select again when you want '
-                        '${chat.ai.name} to see your new work.',
-                        style: theme.textTheme.bodyMedium?.copyWith(
+                      Text(
+                        'Page ${widget.pageNumber}',
+                        style: theme.textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
+                    ],
+                  ),
+                ),
+                if (!chat.ai.isConnected)
+                  Tooltip(
+                    message: '${chat.ai.name} isn\'t set up on the server',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Icon(Icons.link_off, color: scheme.error),
                     ),
-                  for (final turn in chat.turns) _Message(turn: turn),
-                  if (chat.busy)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 14),
-                      child: Center(
-                        child: SizedBox.square(
-                          dimension: 28,
-                          child: CircularProgressIndicator(strokeWidth: 3),
+                  ),
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (choice) {
+                    if (choice == 'clear') {
+                      _confirmClear();
+                    } else {
+                      setState(() => chat.ai.model = choice);
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    if (chat.ai.models.length > 1) ...[
+                      for (final model in chat.ai.models)
+                        CheckedPopupMenuItem(
+                          value: model.id,
+                          enabled: !chat.busy,
+                          checked: model.id == chat.ai.model,
+                          child: Text(
+                            model.experimental
+                                ? '${model.name} (experimental)'
+                                : model.name,
+                          ),
                         ),
-                      ),
-                    ),
-                  if (chat.error case final error?)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(error, style: TextStyle(color: scheme.error)),
-                    ),
-                ],
-              ),
-            ),
-            if (pending != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 6, 0),
-                child: Row(
-                  children: [
-                    _Picture(image: pending, maxHeight: 56, maxWidth: 110),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'New selection: sent with your next question',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Remove selection',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: chat.busy ? null : chat.detach,
-                      icon: const Icon(Icons.close, size: 18),
+                      const PopupMenuDivider(),
+                    ],
+                    PopupMenuItem(
+                      value: 'clear',
+                      enabled: chat.turns.isNotEmpty && !chat.busy,
+                      child: const Text('Clear conversation'),
                     ),
                   ],
                 ),
-              ),
-            if (pending != null || chat.turns.isEmpty)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-                child: Row(
-                  children: [
-                    for (final prompt in aiQuickPrompts)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ActionChip(
-                          label: Text(prompt),
-                          side: BorderSide(color: scheme.outline),
-                          onPressed: chat.busy ? null : () => chat.send(prompt),
-                        ),
-                      ),
-                  ],
+                IconButton(
+                  tooltip: 'Minimize',
+                  onPressed: widget.onMinimize,
+                  icon: const Icon(Icons.remove),
                 ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 16, 20),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: chat.input,
-                      enabled: !chat.busy,
-                      minLines: 1,
-                      maxLines: 4,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: chat.send,
-                      decoration: InputDecoration(
-                        hintText: pending != null
-                            ? 'Ask about your selection…'
-                            : chat.turns.isEmpty
-                            ? 'Ask a question…'
-                            : 'Ask a follow-up…',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: 'Send',
-                    onPressed: chat.busy
-                        ? null
-                        : () => chat.send(chat.input.text),
-                    icon: const Icon(Icons.send),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    return Listener(
-      onPointerDown: _touchDown,
-      onPointerMove: _touchMove,
-      onPointerUp: _touchUp,
-      onPointerCancel: _touchUp,
-      child: Stack(
-        children: [
-          card,
-          // Corner handle, for resizing with a mouse or the Pencil.
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: GestureDetector(
-              onPanUpdate: (d) => widget.onResizeBy(d.delta),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.resizeDownRight,
-                child: SizedBox.square(
-                  dimension: 22,
-                  child: CustomPaint(
-                    painter: _GripPainter(
-                      Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close),
                 ),
-              ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+        if (docs.isNotEmpty) _DocumentChips(chat: chat, docs: docs),
+        Expanded(
+          child: ListView(
+            controller: _scroll,
+            // Two fingers on the card resize it instead of scrolling.
+            physics: pinching ? const NeverScrollableScrollPhysics() : null,
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+            children: [
+              if (chat.turns.isEmpty && pending == null && !chat.busy)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    'Select part of the page with the select tool and '
+                    'tap the ✦ badge to ask about it. Keep writing '
+                    'whenever you like; select again when you want '
+                    '${chat.ai.name} to see your new work.'
+                    '${sendsDocs ? ' ${chat.ai.name} also reads the '
+                              'documents ticked above, so it can grade '
+                              'your answers against them.' : ''}',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              for (final turn in chat.turns) _Message(turn: turn),
+              if (chat.busy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 14),
+                  child: Center(
+                    child: SizedBox.square(
+                      dimension: 28,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    ),
+                  ),
+                ),
+              if (chat.error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(error, style: TextStyle(color: scheme.error)),
+                ),
+            ],
+          ),
+        ),
+        if (pending != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 6, 0),
+            child: Row(
+              children: [
+                _Picture(image: pending, maxHeight: 56, maxWidth: 110),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'New selection: sent with your next question',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove selection',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: chat.busy ? null : chat.detach,
+                  icon: const Icon(Icons.close, size: 18),
+                ),
+              ],
+            ),
+          ),
+        if (pending != null || chat.turns.isEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            child: Row(
+              children: [
+                for (final prompt in quickPrompts)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      label: Text(prompt),
+                      side: BorderSide(color: scheme.outline),
+                      onPressed: chat.busy ? null : () => chat.send(prompt),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 16, 20),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: chat.input,
+                  enabled: !chat.busy,
+                  minLines: 1,
+                  maxLines: 4,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: chat.send,
+                  decoration: InputDecoration(
+                    hintText: pending != null
+                        ? 'Ask about your selection…'
+                        : chat.turns.isEmpty
+                        ? 'Ask a question…'
+                        : 'Ask a follow-up…',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filled(
+                tooltip: 'Send',
+                onPressed: chat.busy ? null : () => chat.send(chat.input.text),
+                icon: const Icon(Icons.send),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
-/// Three short diagonal lines in the card's bottom-right corner.
-class _GripPainter extends CustomPainter {
-  _GripPainter(this.color);
+/// The documents a conversation can send along, as chips to tick.
+class _DocumentChips extends StatelessWidget {
+  const _DocumentChips({required this.chat, required this.docs});
 
-  final Color color;
+  final AiChat chat;
+  final List<DocRef> docs;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color.withValues(alpha: 0.7)
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
-    for (final d in [6.0, 11.0, 16.0]) {
-      canvas.drawLine(
-        Offset(size.width - 4, size.height - 4 - d),
-        Offset(size.width - 4 - d, size.height - 4),
-        paint,
-      );
-    }
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final reads = chat.ai.readsDocuments;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                Tooltip(
+                  message: 'Documents sent with your questions',
+                  child: Icon(
+                    Icons.description_outlined,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                for (final doc in docs)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          doc.name,
+                          overflow: TextOverflow.ellipsis,
+                          softWrap: false,
+                        ),
+                      ),
+                      selected: chat.page.chatDocs.contains(doc.id),
+                      onSelected: chat.busy || !reads
+                          ? null
+                          : (on) => chat.setIncluded(doc.id, on),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (!reads)
+            Padding(
+              padding: const EdgeInsets.only(top: 2, left: 2),
+              child: Text(
+                'Only Claude reads documents. Pick Claude in the ⋮ menu to '
+                'send them.',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_GripPainter old) => old.color != color;
 }
 
 /// The card, minimized: tap to open again, drag to move.

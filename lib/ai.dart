@@ -8,7 +8,7 @@ import 'dart:ui' as ui;
 
 import 'models.dart';
 
-export 'models.dart' show AiImage, AiStats, AiTurn;
+export 'models.dart' show AiImage, AiStats, AiTurn, DocRef;
 import 'painting.dart';
 
 /// Everything an AI needs to answer: the conversation so far (the page's
@@ -21,6 +21,7 @@ class AiRequest {
     required this.history,
     required this.prompt,
     this.instructions = aiInstructions,
+    this.documents = const [],
   });
 
   /// A new selection to ask about, or null for a follow-up.
@@ -30,6 +31,9 @@ class AiRequest {
   final List<AiTurn> history;
   final String prompt;
   final String instructions;
+
+  /// Attached documents to read along (only AIs that [AiHelper.readsDocuments]).
+  final List<DocRef> documents;
 }
 
 /// What an AI answered.
@@ -73,6 +77,9 @@ abstract interface class AiHelper {
   /// False until a real AI is connected; the panel then says so.
   bool get isConnected;
 
+  /// Whether the chosen AI can read attached documents (PDFs).
+  bool get readsDocuments;
+
   /// Returns the answer, or throws an [AiException] with a message for
   /// the student.
   Future<AiAnswer> ask(AiRequest request);
@@ -95,6 +102,9 @@ class PlaceholderAiHelper implements AiHelper {
 
   @override
   bool get isConnected => false;
+
+  @override
+  bool get readsDocuments => true;
 
   @override
   List<AiModel> get models => const [];
@@ -121,6 +131,9 @@ class PlaceholderAiHelper implements AiHelper {
       '• $pictures picture${pictures == 1 ? '' : 's'} in all\n'
       '• ${request.history.length} earlier message'
       '${request.history.length == 1 ? '' : 's'}\n'
+      '• ${request.documents.length} document'
+      '${request.documents.length == 1 ? '' : 's'}'
+      '${request.documents.isEmpty ? '' : ': ${request.documents.map((d) => d.name).join(', ')}'}\n'
       '• your question: "${request.prompt}"',
     );
   }
@@ -133,6 +146,25 @@ const aiQuickPrompts = [
   'Give me a hint',
   'Explain this',
 ];
+
+/// Offered first when the conversation sends documents along.
+const aiGradePrompt = 'Grade my work';
+
+/// Added to [aiInstructions] when documents go with the conversation.
+const aiDocumentInstructions = '''
+The student attached documents from their class, such as an assignment, a
+review, a worksheet or an answer key. They come first in the conversation;
+use them to know what the questions are and, if there is a key, what the
+right answers are. Refer to questions by their number in the document.
+
+When the student asks you to grade their work, go through each answer you
+can see in their pictures: say which question it answers, whether it is
+correct, and for a wrong or incomplete one what is wrong and why, without
+writing out the full solution unless they ask. Use an answer key if one is
+attached; otherwise work the answer out yourself first. End with a short
+tally (for example "4 of 6 correct") and list questions from the document
+you didn't see an answer to. If a picture doesn't make clear which question
+an answer belongs to, say so rather than guessing.''';
 
 /// Standing instructions (system prompt) for whatever AI is connected.
 const aiInstructions = '''

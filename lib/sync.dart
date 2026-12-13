@@ -27,8 +27,9 @@ enum SyncState {
 ///
 /// Each notebook and page is a record with the time of its last change. A
 /// sync sends this device's unsent changes and takes the server's newer ones;
-/// when both changed the same record, the later change wins. Pages go before
-/// notebooks, so a notebook never arrives ahead of its pages.
+/// when both changed the same record, the later change wins. Documents go
+/// first, then pages, then notebooks, so a notebook never arrives ahead of
+/// what it refers to.
 class SyncService {
   SyncService(this.store, {required Uri baseUri, http.Client? client})
     : _api = baseUri.resolve('api/'),
@@ -63,6 +64,18 @@ class SyncService {
     store.onLocalChange = null;
     _client.close();
     state.dispose();
+  }
+
+  /// Syncs and waits for it to finish, also when a sync is already running.
+  /// Throws if the server can't be reached.
+  Future<void> syncNow() async {
+    while (_running) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    await sync();
+    if (state.value == SyncState.offline) {
+      throw http.ClientException('The server couldn\'t be reached.');
+    }
   }
 
   void _changed() {
@@ -124,7 +137,7 @@ class SyncService {
       if (!meta.dirty) continue;
       final server = remote[key];
       if (server != null && server.t > meta.t) continue; // taken below
-      final body = meta.deleted ? null : store.exportRecord(key);
+      final body = meta.deleted ? null : await store.exportRecord(key);
       if (!meta.deleted && body == null) continue;
       final res = await _client.put(
         _api.resolve('rec/$key'),
@@ -185,8 +198,9 @@ class SyncService {
     };
   }
 
-  /// Pages first, then notebooks.
+  /// Documents first, then pages, then notebooks.
   static List<String> _ordered(Iterable<String> keys) => [
+    ...keys.where((k) => k.startsWith('d/')),
     ...keys.where((k) => k.startsWith('p/')),
     ...keys.where((k) => k.startsWith('n/')),
   ];

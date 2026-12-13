@@ -34,7 +34,26 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   Also the lasso's logic: `strokesInLoop` (whole strokes with at least half their points inside),
   `keepOnPage`, `moveStrokes`.
 - `lib/storage.dart`: `NoteStore` saves to IndexedDB through `hive_ce` boxes `notebooks`, `pages`
-  and `settings` (JSON strings). It also does backup export/parse/import (JSON, `"app": "notebooks"`).
+  and `settings` (JSON strings), plus the lazy box `docs` (attached PDFs as bytes). It also does
+  backup export/parse/import (JSON, `"app": "notebooks"`); backups list attached documents but
+  don't hold their files (export must stay synchronous for Safari's share sheet).
+- Attached documents (2026-12-13, the user's choices): PDFs only, several per notebook, shown in a
+  floating viewer beside the pages, read by Claude only (not the local model). `Notebook.docs`
+  (`DocRef`: id, name, pages, size) lists them; the file is its own sync record `d/<id>`
+  (`{"id", "pdf": base64}`, synced before pages and notebooks). Each page's chat sends the
+  documents in `NotebookPage.chatDocs` (JSON `aiDocs`; chips in the chat card; attaching turns it
+  on for the page in view). The app sends only ids (`"documents": [{id, name}]`); the server
+  reads the PDFs from its own `d` records and puts them first in the conversation with
+  `cache_control` (409 if one isn't uploaded yet; `_uploadDocuments` syncs first). Adds
+  `aiDocumentInstructions` and the "Grade my work" quick prompt. Limits: 18 MB, 600 pages
+  (`lib/documents.dart`). `lib/documents.dart` is the VM-safe interface (`DocumentTools`,
+  `PdfFile`); `lib/pdf_web.dart` implements it with pdf.js 6.5 (legacy build, Apache 2.0),
+  vendored in `web/pdfjs/` with our bridge `notebooks_pdf.mjs` (pages come back as
+  `ImageBitmap` → `ui_web.createImageFromImageBitmap`). `lib/document_panel.dart`:
+  `DocumentCard`; it and `AiCard` share `FloatingFrame` (`lib/floating_card.dart`: pinch or
+  corner-drag resize). Opened from the app bar's document button or More → Documents.
+  Testing tip: Chrome automation can't use the file picker; stub
+  `HTMLInputElement.prototype.click` to set `files` from a `DataTransfer`.
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.
 - `lib/page_canvas.dart`: one drawable page (`Listener` with raw pointer events, a live layer
   for the stroke in progress, the eraser).
@@ -136,7 +155,8 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
 - `test/ai_test.dart`: selection rendering (PNG size, scaling cap) and the placeholder.
 - `test/ai_server_test.dart`: Ask AI end to end through the real server and a stand-in Claude API
   (also standing in for the local model).
-- `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it.
+- `test/sync_test.dart`: starts the real server (`dart run`) and syncs two stores through it
+  (documents too).
 
 ## Gotchas
 

@@ -19,6 +19,30 @@ void main() {
     expect(back.points, [10.0, 20.0, 0.5, 30.0, 40.1, 0.5]);
   });
 
+  test('attached documents survive a JSON round trip', () {
+    final nb = Notebook(
+      id: 'n',
+      name: 'CprE',
+      color: 1,
+      paper: PaperStyle.grid,
+      pageIds: ['p'],
+      createdAt: 1,
+      updatedAt: 2,
+      docs: [const DocRef(id: 'd1', name: 'Review.pdf', pages: 4, size: 900)],
+    );
+    final back = Notebook.fromJson(jsonDecode(jsonEncode(nb.toJson())));
+    expect(back.docs.single.toJson(), nb.docs.single.toJson());
+    final page = NotebookPage(id: 'p', chatDocs: ['d1']);
+    expect(
+      NotebookPage.fromJson(jsonDecode(jsonEncode(page.toJson()))).chatDocs,
+      ['d1'],
+    );
+    // Older notebooks and pages have none.
+    final old = nb.toJson()..remove('docs');
+    expect(Notebook.fromJson(old).docs, isEmpty);
+    expect(NotebookPage.fromJson({'id': 'p', 'strokes': []}).chatDocs, isEmpty);
+  });
+
   test('hit test finds the stroke near its line only', () {
     final s = line(0, 0, 100, 0);
     expect(s.hitTest(const Offset(50, 5), 4), isTrue);

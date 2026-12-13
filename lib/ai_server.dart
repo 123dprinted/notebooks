@@ -56,6 +56,9 @@ class ServerAiHelper implements AiHelper {
       : _serverHasAi ?? true;
 
   @override
+  bool get readsDocuments => _model != localId;
+
+  @override
   List<AiModel> get models => [
     const AiModel(claudeId, 'Claude'),
     // Also while it is chosen but no longer set up, so the menu shows it.
@@ -127,7 +130,17 @@ class ServerAiHelper implements AiHelper {
           .post(
             _api.resolve('ai'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({...aiRequestJson(request), 'model': model}),
+            body: jsonEncode({
+              ...aiRequestJson(request),
+              'model': model,
+              // Only Claude reads documents (the local model's context is
+              // far too small).
+              if (model != localId && request.documents.isNotEmpty)
+                'documents': [
+                  for (final doc in request.documents)
+                    {'id': doc.id, 'name': doc.name},
+                ],
+            }),
           )
           .timeout(Duration(minutes: model == localId ? 10 : 5));
     } on TimeoutException {

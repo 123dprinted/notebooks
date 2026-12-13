@@ -242,6 +242,77 @@ void main() {
     expect([for (final b in last) (b as Map)['type']], ['text']);
   });
 
+  test('attached documents go first, cached, and only to Claude', () async {
+    final pdf = base64Encode(utf8.encode('%PDF-1.7 review'));
+    final key = await File('${tmp.path}/data/d/rev1.json')
+        .create(recursive: true);
+    await key.writeAsString(
+      jsonEncode({
+        't': 1,
+        'd': false,
+        'body': {'id': 'rev1', 'pdf': pdf},
+      }),
+    );
+    const doc = DocRef(id: 'rev1', name: 'Review 3.pdf', pages: 2, size: 15);
+    final ai = ServerAiHelper(baseUri: base);
+    expect(ai.readsDocuments, isTrue);
+    reply = (200, message('Question 2 is wrong.'));
+    final answer = await ai.ask(
+      AiRequest(
+        history: [
+          AiTurn.user('Q1?', image: image),
+          const AiTurn.assistant('Right.'),
+        ],
+        prompt: aiGradePrompt,
+        image: newWork,
+        documents: const [doc],
+        instructions: '$aiInstructions\n\n$aiDocumentInstructions',
+      ),
+    );
+    expect(answer.text, 'Question 2 is wrong.');
+    final body = received.last.$2;
+    expect(body['system'], contains('grade their work'));
+    final messages = (body['messages'] as List).cast<Map>();
+    final first = (messages.first['content'] as List).cast<Map>();
+    expect([for (final b in first) b['type']], ['document', 'image', 'text']);
+    expect(first.first, {
+      'type': 'document',
+      'source': {
+        'type': 'base64',
+        'media_type': 'application/pdf',
+        'data': pdf,
+      },
+      'title': 'Review 3.pdf',
+      'cache_control': {'type': 'ephemeral'},
+    });
+    // Later questions carry no copy.
+    final last = (messages.last['content'] as List).cast<Map>();
+    expect([for (final b in last) b['type']], ['image', 'text']);
+
+    // A document the server doesn't have yet.
+    final before = received.length;
+    await expectLater(
+      ai.ask(
+        const AiRequest(
+          history: [],
+          prompt: 'Grade',
+          documents: [DocRef(id: 'notyet', name: 'x.pdf', pages: 1, size: 1)],
+        ),
+      ),
+      throwsA(
+        isA<AiException>().having(
+          (e) => e.message,
+          'message',
+          contains('hasn\'t reached the server'),
+        ),
+      ),
+    );
+    expect(received.length, before);
+
+    ai.model = ServerAiHelper.localId;
+    expect(ai.readsDocuments, isFalse);
+  });
+
   test('a failed check keeps the local model in the menu', () async {
     Future<http.Response> Function() server = () async =>
         http.Response('{"app":"notebooks","ai":true,"local":"Gemma"}', 200);

@@ -4,6 +4,7 @@ import 'ai.dart';
 import 'app_theme.dart';
 import 'models.dart';
 import 'notebook_screen.dart';
+import 'pdf_web.dart';
 import 'painting.dart';
 import 'storage.dart';
 import 'sync.dart';
@@ -22,6 +23,10 @@ const coverColors = <int>[
   0xFF6D4C41, // brown
   0xFF546E7A, // slate
 ];
+
+/// Reads and shows attached PDFs (one for the whole app, so pdf.js loads
+/// once).
+final _documentTools = WebDocumentTools();
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({
@@ -56,8 +61,13 @@ class HomeScreen extends StatelessWidget {
   void _open(BuildContext context, Notebook notebook) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            NotebookScreen(store: store, notebook: notebook, ai: ai),
+        builder: (_) => NotebookScreen(
+          store: store,
+          notebook: notebook,
+          ai: ai,
+          documents: _documentTools,
+          syncNow: sync?.syncNow,
+        ),
       ),
     );
   }

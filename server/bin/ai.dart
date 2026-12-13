@@ -8,7 +8,12 @@
 //                 "image": base64 PNG (optional, user turns)}, ...],
 //    "prompt": the new question,
 //    "image": base64 PNG of a new selection (optional),
-//    "model": "claude" (default) or "local" (see local_model.dart)}
+//    "model": "claude" (default) or "local" (see local_model.dart),
+//    "documents": [{"id", "name"}] (optional; Claude only)}
+// The server looks up the documents (PDFs attached to the notebook, such as
+// a review to grade against) and passes them in as [AiDocument]s; they go at
+// the start of the conversation, marked for prompt caching, so follow-up
+// questions don't pay to read them again.
 // A conversation belongs to one notebook page; the student sends a new
 // picture whenever they want Claude to see their latest work. Each picture
 // goes in front of the question it came with.
@@ -34,6 +39,12 @@ const _maxText = 20000;
 
 /// Added to an answer that hit the length limit.
 const aiCutOff = '(The answer was cut off here.)';
+
+/// An attached PDF: its file name and its contents, base64.
+typedef AiDocument = ({String name, String pdf});
+
+/// At most this many documents go with one question.
+const maxDocuments = 5;
 
 /// A checked question from the app: the standing instructions, and the
 /// conversation ending with the new question. Images are base64 PNGs.
@@ -113,12 +124,15 @@ class ClaudeProxy {
 
   /// Answers [body] (the decoded request JSON). Returns the HTTP status
   /// and the JSON to send back to the app.
-  Future<(int, Map<String, Object?>)> ask(Object? body) async {
+  Future<(int, Map<String, Object?>)> ask(
+    Object? body, {
+    List<AiDocument> documents = const [],
+  }) async {
     final question = AiQuestion.parse(body);
     if (question == null) {
       return (400, {'error': 'The question couldn\'t be read.'});
     }
-    final request = _buildRequest(question);
+    final request = _buildRequest(question, documents);
     final key = await _key();
     if (key == null) return (503, {'error': aiNotSetUp});
 
@@ -150,7 +164,10 @@ class ClaudeProxy {
     }
   }
 
-  Map<String, Object?> _buildRequest(AiQuestion question) {
+  Map<String, Object?> _buildRequest(
+    AiQuestion question,
+    List<AiDocument> documents,
+  ) {
     return {
       'model': aiModel,
       'max_tokens': 16000,
@@ -161,10 +178,26 @@ class ClaudeProxy {
       'fallbacks': 'default',
       if (question.instructions.isNotEmpty) 'system': question.instructions,
       'messages': [
-        for (final (:role, :text, :image) in question.turns)
+        for (final (i, (:role, :text, :image)) in question.turns.indexed)
           {
             'role': role,
             'content': [
+              // The documents open the conversation. The cache mark on the
+              // last one keeps them (and the instructions) cached between
+              // questions.
+              if (i == 0)
+                for (final (j, doc) in documents.indexed)
+                  {
+                    'type': 'document',
+                    'source': {
+                      'type': 'base64',
+                      'media_type': 'application/pdf',
+                      'data': doc.pdf,
+                    },
+                    'title': doc.name,
+                    if (j == documents.length - 1)
+                      'cache_control': {'type': 'ephemeral'},
+                  },
               if (image != null)
                 {
                   'type': 'image',
@@ -261,7 +294,9 @@ class ClaudeProxy {
         forStudent =
             'The server\'s Anthropic API key isn\'t allowed to do this.';
       case 413:
-        forStudent = 'That selection is too large to send. Select less.';
+        forStudent =
+            'That is too much to send at once. Select less, or turn off '
+            'a document.';
       case 429:
         forStudent = 'Claude is busy (rate limit). Try again in a minute.';
       case 400:
