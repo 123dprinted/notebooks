@@ -56,8 +56,10 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   `InteractiveViewer.builder` (1–5×, builds only visible pages, fixed page extent from page 1's
   aspect): pinch zooms, drags pan freely, touch double-tap zooms 2.5× / back to full width, a
   mouse wheel scrolls (Ctrl+wheel zooms). It reports the page in view (`_docPage`, shown as
-  "Page x of y"). Page mode (the user's request, to save tokens; `NotebookPage.chatDocPage`,
-  JSON `aiDocPage`, chips "Whole PDF" / "Page in viewer"): each question carries the viewer's
+  "Page x of y"). Each chat picks `DocMode` none / whole / page (`NotebookPage.chatDocMode`, JSON
+  `aiDocMode`; older pages: `aiDocPage` → page, ticked `aiDocs` → whole, else none; chips
+  "None" / "Whole PDF" (greyed when the AI can't read PDFs) / "Page in viewer"). Page mode (the
+  user's request, to save tokens): each question carries the viewer's
   page rendered at ~1.15 MP (`_renderDocPage`, ~1,600 tokens) as `AiTurn.docPage`
   (`AiDocPage`, JSON `doc`), only when it differs from the last page sent; the server labels it
   "Page from <doc>, page N:". Unlike whole PDFs it also goes to the local model. Document pages

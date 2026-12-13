@@ -70,15 +70,17 @@ class AiChat extends ChangeNotifier {
       if (page.chatDocs.contains(doc.id)) doc,
   ];
 
-  /// Whether the conversation sends the viewer's page instead of whole
-  /// documents.
-  bool get pageMode => page.chatDocPage;
+  /// What the conversation sends of the documents.
+  DocMode get docMode => page.chatDocMode;
 
-  void setPageMode(bool on) {
-    page.chatDocPage = on;
+  void setDocMode(DocMode mode) {
+    if (mode == page.chatDocMode) return;
+    page.chatDocMode = mode;
     notifyListeners();
     onChanged();
   }
+
+  bool get pageMode => docMode == DocMode.page;
 
   /// The page the next question sends in [pageMode], if any.
   ({DocRef doc, int page})? get sendingPage =>
@@ -99,12 +101,15 @@ class AiChat extends ChangeNotifier {
   /// The whole documents the next question will actually send: none in
   /// [pageMode], or if the chosen AI can't read them.
   List<DocRef> get sending =>
-      ai.readsDocuments && !pageMode ? included : const [];
+      ai.readsDocuments && docMode == DocMode.whole ? included : const [];
 
   /// Turns sending [id] with this conversation's questions on or off.
   void setIncluded(String id, bool include) {
     page.chatDocs.remove(id);
-    if (include) page.chatDocs.add(id);
+    if (include) {
+      page.chatDocs.add(id);
+      if (docMode == DocMode.none) page.chatDocMode = DocMode.whole;
+    }
     notifyListeners();
     onChanged();
   }
@@ -560,37 +565,40 @@ class _DocumentChips extends StatelessWidget {
       color: scheme.onSurfaceVariant,
     );
     final reads = chat.ai.readsDocuments;
-    final pageMode = chat.pageMode;
-    final canPage = chat.renderPage != null;
+    final docMode = chat.docMode;
     final at = chat.sendingPage;
-    Widget mode(String label, bool page, String tip) => Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: Tooltip(
-        message: tip,
-        child: ChoiceChip(
-          visualDensity: VisualDensity.compact,
-          label: Text(label),
-          selected: pageMode == page,
-          onSelected: chat.busy || (page && !canPage)
-              ? null
-              : (_) => chat.setPageMode(page),
-        ),
-      ),
-    );
+    Widget mode(String label, DocMode value, String tip, {bool on = true}) =>
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: Tooltip(
+            message: tip,
+            child: ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text(label),
+              selected: docMode == value,
+              onSelected: chat.busy || !on
+                  ? null
+                  : (_) => chat.setDocMode(value),
+            ),
+          ),
+        );
     final String? note;
-    if (pageMode) {
-      final sent = chat.pageAlreadySent;
-      note = at == null
-          ? 'Open a PDF in the document viewer to send its page.'
-          : '${sent ? 'Already sent' : 'Sends'}: '
-                '${documentTitle(at.doc.name)}, page ${at.page + 1}'
-                '${sent ? '' : ' (as a picture)'}';
-    } else if (!reads) {
-      note =
-          'Only Claude reads whole PDFs. Pick Claude in the ⋮ menu, or send '
-          'the page in the viewer.';
-    } else {
-      note = null;
+    switch (docMode) {
+      case DocMode.none:
+        note = null;
+      case DocMode.page:
+        final sent = chat.pageAlreadySent;
+        note = at == null
+            ? 'Open a PDF in the document viewer to send its page.'
+            : '${sent ? 'Already sent' : 'Sends'}: '
+                  '${documentTitle(at.doc.name)}, page ${at.page + 1}'
+                  '${sent ? '' : ' (as a picture)'}';
+      case DocMode.whole when !reads:
+        note =
+            '${chat.ai.name} can\'t read whole PDFs, so none are sent. Pick '
+            'None or Page in viewer, or switch to Claude in the ⋮ menu.';
+      case DocMode.whole:
+        note = chat.included.isEmpty ? 'Tick the PDFs to send.' : null;
     }
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
@@ -610,14 +618,23 @@ class _DocumentChips extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                mode('Whole PDF', false, 'Send the whole documents ticked'),
+                mode('None', DocMode.none, 'Send nothing from the PDFs'),
+                mode(
+                  'Whole PDF',
+                  DocMode.whole,
+                  reads
+                      ? 'Send the whole PDFs ticked'
+                      : 'Only Claude reads whole PDFs',
+                  on: reads,
+                ),
                 mode(
                   'Page in viewer',
-                  true,
+                  DocMode.page,
                   'Send only the page open in the document viewer: far '
                       'fewer tokens',
+                  on: chat.renderPage != null,
                 ),
-                if (!pageMode) ...[
+                if (docMode == DocMode.whole && reads) ...[
                   Container(
                     width: 1,
                     height: 24,

@@ -191,7 +191,7 @@ class NotebookPage {
     List<Stroke>? strokes,
     List<AiTurn>? chat,
     List<String>? chatDocs,
-    this.chatDocPage = false,
+    this.chatDocMode = DocMode.none,
   }) : strokes = strokes ?? <Stroke>[],
        chat = chat ?? <AiTurn>[],
        chatDocs = chatDocs ?? <String>[];
@@ -207,16 +207,15 @@ class NotebookPage {
   /// sends along, so the AI can read them (e.g. a review to grade against).
   final List<String> chatDocs;
 
-  /// Instead of whole documents, the conversation sends the page open in
-  /// the document viewer, as a picture (fewer tokens).
-  bool chatDocPage;
+  /// What the conversation sends of the notebook's documents.
+  DocMode chatDocMode;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'strokes': [for (final s in strokes) s.toJson()],
     if (chat.isNotEmpty) 'ai': [for (final t in chat) t.toJson()],
     if (chatDocs.isNotEmpty) 'aiDocs': chatDocs,
-    if (chatDocPage) 'aiDocPage': true,
+    if (chatDocMode != DocMode.none) 'aiDocMode': chatDocMode.name,
   };
 
   factory NotebookPage.fromJson(Map<String, dynamic> json) => NotebookPage(
@@ -230,8 +229,27 @@ class NotebookPage {
         AiTurn.fromJson((t as Map).cast<String, dynamic>()),
     ],
     chatDocs: [for (final d in json['aiDocs'] as List? ?? const []) '$d'],
-    chatDocPage: json['aiDocPage'] == true,
+    chatDocMode:
+        DocMode.values.asNameMap()[json['aiDocMode']] ??
+        // Pages saved before there was a choice.
+        (json['aiDocPage'] == true
+            ? DocMode.page
+            : (json['aiDocs'] as List?)?.isNotEmpty ?? false
+            ? DocMode.whole
+            : DocMode.none),
   );
+}
+
+/// What an Ask AI conversation sends of the notebook's documents.
+enum DocMode {
+  /// Nothing.
+  none,
+
+  /// The whole PDFs ticked in [NotebookPage.chatDocs] (Claude only).
+  whole,
+
+  /// The page open in the document viewer, as a picture.
+  page,
 }
 
 /// A document (PDF) attached to a notebook, such as a review downloaded from

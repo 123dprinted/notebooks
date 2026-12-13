@@ -33,27 +33,41 @@ void main() {
     );
     final back = Notebook.fromJson(jsonDecode(jsonEncode(nb.toJson())));
     expect(back.docs.single.toJson(), nb.docs.single.toJson());
-    final page = NotebookPage(id: 'p', chatDocs: ['d1'], chatDocPage: true)
-      ..chat.add(
-        AiTurn.user(
-          'Grade',
-          docPage: AiDocPage(
-            docId: 'd1',
-            page: 2,
-            label: 'Review, page 3',
-            image: AiImage(
-              png: Uint8List.fromList([1, 2]),
-              width: 3,
-              height: 4,
+    final page =
+        NotebookPage(id: 'p', chatDocs: ['d1'], chatDocMode: DocMode.page)
+          ..chat.add(
+            AiTurn.user(
+              'Grade',
+              docPage: AiDocPage(
+                docId: 'd1',
+                page: 2,
+                label: 'Review, page 3',
+                image: AiImage(
+                  png: Uint8List.fromList([1, 2]),
+                  width: 3,
+                  height: 4,
+                ),
+              ),
             ),
-          ),
-        ),
-      );
+          );
     final pageBack = NotebookPage.fromJson(
       jsonDecode(jsonEncode(page.toJson())),
     );
     expect(pageBack.chatDocs, ['d1']);
-    expect(pageBack.chatDocPage, isTrue);
+    expect(pageBack.chatDocMode, DocMode.page);
+    // Before there was a choice: ticked PDFs meant sending them whole.
+    expect(
+      NotebookPage.fromJson({
+        'id': 'p',
+        'strokes': [],
+        'aiDocs': ['d1'],
+      }).chatDocMode,
+      DocMode.whole,
+    );
+    expect(
+      NotebookPage.fromJson({'id': 'p', 'strokes': []}).chatDocMode,
+      DocMode.none,
+    );
     final doc = pageBack.chat.single.docPage!;
     expect((doc.docId, doc.page, doc.label), ('d1', 2, 'Review, page 3'));
     expect(doc.image.png, [1, 2]);

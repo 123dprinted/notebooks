@@ -961,6 +961,10 @@ class _NotebookScreenState extends State<NotebookScreen>
     }
   }
 
+  bool _sendsWhole(PageModel model, DocRef doc) =>
+      model.page.chatDocMode == DocMode.whole &&
+      model.page.chatDocs.contains(doc.id);
+
   void _setInChat(PageModel model, DocRef doc, bool include) {
     final chat = _chatFor(model);
     if (chat.busy) return;
@@ -1150,10 +1154,12 @@ class _NotebookScreenState extends State<NotebookScreen>
           onRemove: _removeDocument,
           onRename: _renameDocument,
           chatPage: model == null ? 1 : _pages.indexOf(model) + 1,
-          inChat: (doc) => model?.page.chatDocs.contains(doc.id) ?? false,
+          inChat: (doc) => model != null && _sendsWhole(model, doc),
           onToggleChat: (doc) {
             if (model == null) return;
-            _setInChat(model, doc, !model.page.chatDocs.contains(doc.id));
+            final on = !_sendsWhole(model, doc);
+            _setInChat(model, doc, on);
+            if (on) _chatFor(model).setDocMode(DocMode.whole);
           },
         ),
       ),
