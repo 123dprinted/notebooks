@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'ai.dart';
+import 'documents.dart' show documentTitle;
 import 'floating_card.dart';
 import 'markdown_text.dart';
 import 'models.dart';
@@ -25,6 +26,8 @@ class AiChat extends ChangeNotifier {
     required this.onChanged,
     this.documents = _none,
     this.prepareDocuments,
+    this.viewerPage,
+    this.renderPage,
   });
 
   static List<DocRef> _none() => const [];
@@ -38,6 +41,12 @@ class AiChat extends ChangeNotifier {
   /// Makes sure the server has these documents before a question that
   /// sends them; throws an [AiException] if it can't.
   final Future<void> Function(List<DocRef> docs)? prepareDocuments;
+
+  /// The document and page (from 0) open in the document viewer, if any.
+  final ({DocRef doc, int page})? Function()? viewerPage;
+
+  /// Draws a document's page as a picture to send.
+  final Future<AiImage> Function(DocRef doc, int page)? renderPage;
 
   /// The conversation changed and the page should be saved.
   final VoidCallback onChanged;
@@ -61,9 +70,36 @@ class AiChat extends ChangeNotifier {
       if (page.chatDocs.contains(doc.id)) doc,
   ];
 
-  /// What the next question will actually send: nothing if the chosen AI
-  /// can't read documents.
-  List<DocRef> get sending => ai.readsDocuments ? included : const [];
+  /// Whether the conversation sends the viewer's page instead of whole
+  /// documents.
+  bool get pageMode => page.chatDocPage;
+
+  void setPageMode(bool on) {
+    page.chatDocPage = on;
+    notifyListeners();
+    onChanged();
+  }
+
+  /// The page the next question sends in [pageMode], if any.
+  ({DocRef doc, int page})? get sendingPage =>
+      pageMode && renderPage != null ? viewerPage?.call() : null;
+
+  /// Whether that page was already sent in this conversation (it isn't
+  /// sent again).
+  bool get pageAlreadySent {
+    final at = sendingPage;
+    if (at == null) return false;
+    final last = page.chat.lastWhere(
+      (t) => t.docPage != null,
+      orElse: () => const AiTurn.user(''),
+    );
+    return last.docPage?.sameAs(at.doc.id, at.page) ?? false;
+  }
+
+  /// The whole documents the next question will actually send: none in
+  /// [pageMode], or if the chosen AI can't read them.
+  List<DocRef> get sending =>
+      ai.readsDocuments && !pageMode ? included : const [];
 
   /// Turns sending [id] with this conversation's questions on or off.
   void setIncluded(String id, bool include) {
@@ -89,27 +125,47 @@ class AiChat extends ChangeNotifier {
     if (prompt.isEmpty || busy) return;
     final history = List<AiTurn>.of(page.chat);
     final image = pending;
-    final question = AiTurn.user(prompt, image: image);
     final by = ai.name;
-    page.chat.add(question);
+    final docs = sending;
+    final at = pageAlreadySent ? null : sendingPage;
+    var question = AiTurn.user(prompt, image: image);
     pending = null;
     busy = true;
     error = null;
     input.clear();
     notifyListeners();
+    try {
+      if (at != null) {
+        question = AiTurn.user(
+          prompt,
+          image: image,
+          docPage: AiDocPage(
+            docId: at.doc.id,
+            page: at.page,
+            label: '${documentTitle(at.doc.name)}, page ${at.page + 1}',
+            image: await renderPage!(at.doc, at.page),
+          ),
+        );
+      }
+    } catch (_) {
+      // Ask without it rather than not at all.
+    }
+    page.chat.add(question);
+    if (!_disposed) notifyListeners();
     onChanged();
-    final docs = sending;
+    final withDocs = docs.isNotEmpty || page.chat.any((t) => t.docPage != null);
     try {
       if (docs.isNotEmpty) await prepareDocuments?.call(docs);
       final answer = await ai.ask(
         AiRequest(
           image: image,
+          docPage: question.docPage,
           history: history,
           prompt: prompt,
           documents: docs,
-          instructions: docs.isEmpty
-              ? aiInstructions
-              : '$aiInstructions\n\n$aiDocumentInstructions',
+          instructions: withDocs
+              ? '$aiInstructions\n\n$aiDocumentInstructions'
+              : aiInstructions,
         ),
       );
       page.chat.add(AiTurn.assistant(answer.text, by: by, stats: answer.stats));
@@ -275,7 +331,7 @@ class _AiCardState extends State<AiCard> {
     final chat = widget.chat;
     final pending = chat.pending;
     final docs = chat.documents();
-    final sendsDocs = chat.sending.isNotEmpty;
+    final sendsDocs = chat.sending.isNotEmpty || chat.sendingPage != null;
     final quickPrompts = [if (sendsDocs) aiGradePrompt, ...aiQuickPrompts];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -385,7 +441,7 @@ class _AiCardState extends State<AiCard> {
                     'whenever you like; select again when you want '
                     '${chat.ai.name} to see your new work.'
                     '${sendsDocs ? ' ${chat.ai.name} also reads the '
-                              'documents ticked above, so it can grade '
+                              'documents shown above, so it can grade '
                               'your answers against them.' : ''}',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -488,7 +544,8 @@ class _AiCardState extends State<AiCard> {
   }
 }
 
-/// The documents a conversation can send along, as chips to tick.
+/// What a conversation sends of the notebook's documents: whole PDFs
+/// (chips to tick) or just the page open in the document viewer.
 class _DocumentChips extends StatelessWidget {
   const _DocumentChips({required this.chat, required this.docs});
 
@@ -499,7 +556,42 @@ class _DocumentChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final muted = theme.textTheme.labelSmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
     final reads = chat.ai.readsDocuments;
+    final pageMode = chat.pageMode;
+    final canPage = chat.renderPage != null;
+    final at = chat.sendingPage;
+    Widget mode(String label, bool page, String tip) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Tooltip(
+        message: tip,
+        child: ChoiceChip(
+          visualDensity: VisualDensity.compact,
+          label: Text(label),
+          selected: pageMode == page,
+          onSelected: chat.busy || (page && !canPage)
+              ? null
+              : (_) => chat.setPageMode(page),
+        ),
+      ),
+    );
+    final String? note;
+    if (pageMode) {
+      final sent = chat.pageAlreadySent;
+      note = at == null
+          ? 'Open a PDF in the document viewer to send its page.'
+          : '${sent ? 'Already sent' : 'Sends'}: '
+                '${documentTitle(at.doc.name)}, page ${at.page + 1}'
+                '${sent ? '' : ' (as a picture)'}';
+    } else if (!reads) {
+      note =
+          'Only Claude reads whole PDFs. Pick Claude in the ⋮ menu, or send '
+          'the page in the viewer.';
+    } else {
+      note = null;
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
       child: Column(
@@ -510,7 +602,7 @@ class _DocumentChips extends StatelessWidget {
             child: Row(
               children: [
                 Tooltip(
-                  message: 'Documents sent with your questions',
+                  message: 'What is sent from your documents',
                   child: Icon(
                     Icons.description_outlined,
                     size: 20,
@@ -518,38 +610,47 @@ class _DocumentChips extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                for (final doc in docs)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 180),
-                        child: Text(
-                          doc.name,
-                          overflow: TextOverflow.ellipsis,
-                          softWrap: false,
-                        ),
-                      ),
-                      selected: chat.page.chatDocs.contains(doc.id),
-                      onSelected: chat.busy || !reads
-                          ? null
-                          : (on) => chat.setIncluded(doc.id, on),
-                    ),
+                mode('Whole PDF', false, 'Send the whole documents ticked'),
+                mode(
+                  'Page in viewer',
+                  true,
+                  'Send only the page open in the document viewer: far '
+                      'fewer tokens',
+                ),
+                if (!pageMode) ...[
+                  Container(
+                    width: 1,
+                    height: 24,
+                    margin: const EdgeInsets.only(left: 2, right: 8),
+                    color: scheme.outlineVariant,
                   ),
+                  for (final doc in docs)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: Text(
+                            documentTitle(doc.name),
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                          ),
+                        ),
+                        selected: chat.page.chatDocs.contains(doc.id),
+                        onSelected: chat.busy || !reads
+                            ? null
+                            : (on) => chat.setIncluded(doc.id, on),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
-          if (!reads)
+          if (note != null)
             Padding(
               padding: const EdgeInsets.only(top: 2, left: 2),
-              child: Text(
-                'Only Claude reads documents. Pick Claude in the ⋮ menu to '
-                'send them.',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
+              child: Text(note, style: muted),
             ),
         ],
       ),
@@ -692,6 +793,23 @@ class _Message extends StatelessWidget {
             ? CrossAxisAlignment.end
             : CrossAxisAlignment.start,
         children: [
+          if (turn.docPage case final doc?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    doc.label,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _Picture(image: doc.image, maxHeight: 70, maxWidth: 60),
+                ],
+              ),
+            ),
           if (turn.image case final image?)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),

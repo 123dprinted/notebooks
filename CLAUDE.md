@@ -50,8 +50,18 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   `PdfFile`); `lib/pdf_web.dart` implements it with pdf.js 6.5 (legacy build, Apache 2.0),
   vendored in `web/pdfjs/` with our bridge `notebooks_pdf.mjs` (pages come back as
   `ImageBitmap` → `ui_web.createImageFromImageBitmap`). `lib/document_panel.dart`:
-  `DocumentCard`; it and `AiCard` share `FloatingFrame` (`lib/floating_card.dart`: pinch or
-  corner-drag resize). Opened from the app bar's document button or More → Documents.
+  `DocumentCard`; it and `AiCard` share `FloatingFrame` (`lib/floating_card.dart`: corner-drag
+  resize, plus pinch-resize except in the viewer, `pinchResize: false`). Opened from the app
+  bar's document button or More → Documents. The viewer (2026-12-13) is an
+  `InteractiveViewer.builder` (1–5×, builds only visible pages, fixed page extent from page 1's
+  aspect): pinch zooms, drags pan freely, touch double-tap zooms 2.5× / back to full width, a
+  mouse wheel scrolls (Ctrl+wheel zooms). It reports the page in view (`_docPage`, shown as
+  "Page x of y"). Page mode (the user's request, to save tokens; `NotebookPage.chatDocPage`,
+  JSON `aiDocPage`, chips "Whole PDF" / "Page in viewer"): each question carries the viewer's
+  page rendered at ~1.15 MP (`_renderDocPage`, ~1,600 tokens) as `AiTurn.docPage`
+  (`AiDocPage`, JSON `doc`), only when it differs from the last page sent; the server labels it
+  "Page from <doc>, page N:". Unlike whole PDFs it also goes to the local model. Document pages
+  count toward `aiMaxPictures`.
   Testing tip: Chrome automation can't use the file picker; stub
   `HTMLInputElement.prototype.click` to set `files` from a `DataTransfer`.
 - `lib/painting.dart`: paper backgrounds and pressure-varying smooth stroke rendering.

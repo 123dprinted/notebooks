@@ -92,7 +92,10 @@ class LocalModel {
   }
 
   Map<String, Object?> _request(String model, AiQuestion question) {
-    final pictures = question.turns.where((t) => t.image != null).length;
+    // Turns with pictures (a selection, a document page or both).
+    final pictures = question.turns
+        .where((t) => t.image != null || t.docImage != null)
+        .length;
     var skip = pictures - _maxPictures;
     return {
       'model': model,
@@ -101,22 +104,28 @@ class LocalModel {
         if (question.instructions.isNotEmpty)
           {'role': 'system', 'content': question.instructions},
         for (final turn in question.turns)
-          if (turn.image == null || skip-- > 0)
+          if (turn.image == null && turn.docImage == null || skip-- > 0)
             {'role': turn.role, 'content': turn.text}
           else
             {
               'role': turn.role,
               'content': [
-                {
-                  'type': 'image_url',
-                  'image_url': {'url': 'data:image/png;base64,${turn.image}'},
-                },
+                if (turn.docImage case final doc?) ...[
+                  {'type': 'text', 'text': 'Page from ${turn.docLabel}:'},
+                  _png(doc),
+                ],
+                if (turn.image case final image?) _png(image),
                 {'type': 'text', 'text': turn.text},
               ],
             },
       ],
     };
   }
+
+  static Map<String, Object?> _png(String data) => {
+    'type': 'image_url',
+    'image_url': {'url': 'data:image/png;base64,$data'},
+  };
 
   Future<(int, Object?)> _post(
     HttpClient client,

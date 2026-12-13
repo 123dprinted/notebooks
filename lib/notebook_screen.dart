@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -136,6 +137,9 @@ class _NotebookScreenState extends State<NotebookScreen>
   bool _docsOpen = false;
   String? _docId;
   bool _attaching = false;
+
+  /// The page in view (from 0) of each document the viewer has shown.
+  final _docPage = <String, int>{};
 
   /// The viewer's top-left corner and size; null until it is first shown.
   Offset? _docPos;
@@ -820,6 +824,8 @@ class _NotebookScreenState extends State<NotebookScreen>
         ai: widget.ai,
         documents: () => _notebook.docs,
         prepareDocuments: _uploadDocuments,
+        viewerPage: _viewerPage,
+        renderPage: widget.documents == null ? null : _renderDocPage,
         onChanged: () {
           final m = mounted ? _modelFor(id) : null;
           if (m != null) {
@@ -1052,12 +1058,48 @@ class _NotebookScreenState extends State<NotebookScreen>
     }
   }
 
+  /// The document the viewer shows (or showed last).
+  DocRef? get _currentDoc {
+    final docs = _notebook.docs;
+    return docs.where((d) => d.id == _docId).firstOrNull ?? docs.firstOrNull;
+  }
+
+  /// The page a chat in page mode sends: the one in the viewer, or last
+  /// seen there.
+  ({DocRef doc, int page})? _viewerPage() {
+    final doc = _currentDoc;
+    return doc == null ? null : (doc: doc, page: _docPage[doc.id] ?? 0);
+  }
+
+  /// A document's page as a picture for the AI: about 1.15 million pixels,
+  /// the most Claude uses without shrinking it (about 1,600 tokens).
+  Future<AiImage> _renderDocPage(DocRef doc, int page) async {
+    final pdf = await _openPdf(doc);
+    if (pdf == null) throw const DocumentException('Not on this device yet.');
+    final size = await pdf.pageSize(page);
+    final fit = math.sqrt(1.15e6 / math.max(1.0, size.width * size.height));
+    final longest = math.max(size.width, size.height) * fit;
+    final shrink = longest > aiMaxImageEdge ? aiMaxImageEdge / longest : 1.0;
+    final width = math.max(1, (size.width * fit * shrink).round());
+    final image = await pdf.render(page, width);
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) throw const DocumentException('Couldn\'t draw it.');
+      return AiImage(
+        png: data.buffer.asUint8List(),
+        width: image.width,
+        height: image.height,
+      );
+    } finally {
+      image.dispose();
+    }
+  }
+
   /// The document viewer, floating over the pages.
   List<Widget> _docOverlay() {
     if (!_docsOpen || _viewport == Size.zero) return const [];
     final docs = _notebook.docs;
-    final current =
-        docs.where((d) => d.id == _docId).firstOrNull ?? docs.firstOrNull;
+    final current = _currentDoc;
     const margin = 8.0;
     final maxW = math.max(0.0, _viewport.width - 2 * margin);
     final maxH = math.max(0.0, _viewport.height - 2 * margin);
@@ -1096,6 +1138,14 @@ class _NotebookScreenState extends State<NotebookScreen>
           onDrag: (delta) => setState(() => _docPos = _docPos! + delta),
           onClose: () => setState(() => _docsOpen = false),
           onShow: (doc) => setState(() => _docId = doc.id),
+          page: current == null ? 0 : _docPage[current.id] ?? 0,
+          onPage: (doc, page) {
+            if (_docPage[doc.id] == page) return;
+            // Called while the viewer lays out: update after this frame.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) setState(() => _docPage[doc.id] = page);
+            });
+          },
           onAttach: _attachDocument,
           onRemove: _removeDocument,
           onRename: _renameDocument,

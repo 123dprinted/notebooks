@@ -5,9 +5,12 @@
 // Request body (from the app's ServerAiHelper):
 //   {"instructions": system prompt,
 //    "history": [{"role": "user" | "assistant", "text": ...,
-//                 "image": base64 PNG (optional, user turns)}, ...],
+//                 "image": base64 PNG (optional, user turns),
+//                 "docImage": base64 PNG of a document page (optional,
+//                 user turns), "docLabel": e.g. "Review, page 3"}, ...],
 //    "prompt": the new question,
 //    "image": base64 PNG of a new selection (optional),
+//    "docImage", "docLabel": a document page sent with it (optional),
 //    "model": "claude" (default) or "local" (see local_model.dart),
 //    "documents": [{"id", "name"}] (optional; Claude only)}
 // The server looks up the documents (PDFs attached to the notebook, such as
@@ -48,11 +51,19 @@ const maxDocuments = 5;
 
 /// A checked question from the app: the standing instructions, and the
 /// conversation ending with the new question. Images are base64 PNGs.
+typedef AiQuestionTurn = ({
+  String role,
+  String text,
+  String? image,
+  String? docImage,
+  String? docLabel,
+});
+
 class AiQuestion {
   AiQuestion._(this.instructions, this.turns);
 
   final String instructions;
-  final List<({String role, String text, String? image})> turns;
+  final List<AiQuestionTurn> turns;
 
   /// Null if [body] isn't a valid question.
   static AiQuestion? parse(Object? body) {
@@ -69,30 +80,47 @@ class AiQuestion {
     if (history is! List || history.length > _maxTurns) return null;
 
     // The conversation must alternate, starting with the student.
-    final turns = <({String role, String text, String? image})>[];
+    final turns = <AiQuestionTurn>[];
     var pictures = 0;
+    bool badPicture(Object? image, Object? role) =>
+        image != null &&
+        (role != 'user' ||
+            image is! String ||
+            image.isEmpty ||
+            image.length > _maxImageChars ||
+            ++pictures > _maxPictures);
     for (final turn in [
       ...history,
-      {'role': 'user', 'text': prompt, 'image': body['image']},
+      {
+        'role': 'user',
+        'text': prompt,
+        'image': body['image'],
+        'docImage': body['docImage'],
+        'docLabel': body['docLabel'],
+      },
     ]) {
       if (turn is! Map) return null;
       final role = turn['role'];
       final text = turn['text'];
       final image = turn['image'];
+      final docImage = turn['docImage'];
+      final docLabel = turn['docLabel'];
       final expected = turns.length.isEven ? 'user' : 'assistant';
       if (role != expected || text is! String || text.length > _maxText) {
         return null;
       }
-      if (image != null) {
-        if (role != 'user' ||
-            image is! String ||
-            image.isEmpty ||
-            image.length > _maxImageChars ||
-            ++pictures > _maxPictures) {
-          return null;
-        }
-      }
-      turns.add((role: role as String, text: text, image: image as String?));
+      if (badPicture(image, role) || badPicture(docImage, role)) return null;
+      turns.add((
+        role: role as String,
+        text: text,
+        image: image as String?,
+        docImage: docImage as String?,
+        docLabel: docImage == null
+            ? null
+            : docLabel is String && docLabel.length <= 300
+            ? docLabel
+            : 'Attached document',
+      ));
     }
     return AiQuestion._(instructions, turns);
   }
@@ -178,7 +206,8 @@ class ClaudeProxy {
       'fallbacks': 'default',
       if (question.instructions.isNotEmpty) 'system': question.instructions,
       'messages': [
-        for (final (i, (:role, :text, :image)) in question.turns.indexed)
+        for (final (i, (:role, :text, :image, :docImage, :docLabel))
+            in question.turns.indexed)
           {
             'role': role,
             'content': [
@@ -198,21 +227,24 @@ class ClaudeProxy {
                     if (j == documents.length - 1)
                       'cache_control': {'type': 'ephemeral'},
                   },
-              if (image != null)
-                {
-                  'type': 'image',
-                  'source': {
-                    'type': 'base64',
-                    'media_type': 'image/png',
-                    'data': image,
-                  },
-                },
+              if (docImage != null) ...[
+                {'type': 'text', 'text': 'Page from $docLabel:'},
+                _png(docImage),
+                if (image != null)
+                  {'type': 'text', 'text': 'My selected work:'},
+              ],
+              if (image != null) _png(image),
               {'type': 'text', 'text': text},
             ],
           },
       ],
     };
   }
+
+  static Map<String, Object?> _png(String data) => {
+    'type': 'image',
+    'source': {'type': 'base64', 'media_type': 'image/png', 'data': data},
+  };
 
   /// Sends one request: status, decoded JSON (null if none), retry-after.
   Future<(int, Object?, Duration?)> _post(

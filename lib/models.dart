@@ -191,6 +191,7 @@ class NotebookPage {
     List<Stroke>? strokes,
     List<AiTurn>? chat,
     List<String>? chatDocs,
+    this.chatDocPage = false,
   }) : strokes = strokes ?? <Stroke>[],
        chat = chat ?? <AiTurn>[],
        chatDocs = chatDocs ?? <String>[];
@@ -206,11 +207,16 @@ class NotebookPage {
   /// sends along, so the AI can read them (e.g. a review to grade against).
   final List<String> chatDocs;
 
+  /// Instead of whole documents, the conversation sends the page open in
+  /// the document viewer, as a picture (fewer tokens).
+  bool chatDocPage;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'strokes': [for (final s in strokes) s.toJson()],
     if (chat.isNotEmpty) 'ai': [for (final t in chat) t.toJson()],
     if (chatDocs.isNotEmpty) 'aiDocs': chatDocs,
+    if (chatDocPage) 'aiDocPage': true,
   };
 
   factory NotebookPage.fromJson(Map<String, dynamic> json) => NotebookPage(
@@ -224,6 +230,7 @@ class NotebookPage {
         AiTurn.fromJson((t as Map).cast<String, dynamic>()),
     ],
     chatDocs: [for (final d in json['aiDocs'] as List? ?? const []) '$d'],
+    chatDocPage: json['aiDocPage'] == true,
   );
 }
 
@@ -354,20 +361,44 @@ class AiStats {
   }
 }
 
+/// A page of an attached document, sent as a picture with a question.
+class AiDocPage {
+  const AiDocPage({
+    required this.docId,
+    required this.page,
+    required this.label,
+    required this.image,
+  });
+
+  final String docId;
+
+  /// From 0.
+  final int page;
+
+  /// What the AI is told it is, e.g. "Exam 2 Review, page 3".
+  final String label;
+  final AiImage image;
+
+  bool sameAs(String docId, int page) =>
+      this.docId == docId && this.page == page;
+}
+
 /// One message in an Ask AI conversation. The student's messages can carry
-/// a picture of the selection they asked about.
+/// a picture of the selection they asked about, and a page of a document.
 class AiTurn {
-  const AiTurn.user(this.text, {this.image})
+  const AiTurn.user(this.text, {this.image, this.docPage})
     : fromUser = true,
       by = null,
       stats = null;
   const AiTurn.assistant(this.text, {this.by, this.stats})
     : fromUser = false,
-      image = null;
+      image = null,
+      docPage = null;
 
   final bool fromUser;
   final String text;
   final AiImage? image;
+  final AiDocPage? docPage;
 
   /// Which AI answered, e.g. "Claude" (null in older answers).
   final String? by;
@@ -385,6 +416,15 @@ class AiTurn {
       'w': img.width,
       'h': img.height,
     },
+    if (docPage case final doc?)
+      'doc': {
+        'id': doc.docId,
+        'p': doc.page,
+        'label': doc.label,
+        'img': base64Encode(doc.image.png),
+        'w': doc.image.width,
+        'h': doc.image.height,
+      },
   };
 
   factory AiTurn.fromJson(Map<String, dynamic> json) {
@@ -396,14 +436,28 @@ class AiTurn {
         stats: AiStats.fromJson(json['st']),
       );
     }
-    final img = json['img'];
-    return AiTurn.user(
-      text,
-      image: img is String
+    AiImage? picture(Map json) {
+      final img = json['img'];
+      return img is String
           ? AiImage(
               png: base64Decode(img),
               width: (json['w'] as num?)?.toInt() ?? 1,
               height: (json['h'] as num?)?.toInt() ?? 1,
+            )
+          : null;
+    }
+
+    final doc = json['doc'];
+    final docImage = doc is Map ? picture(doc) : null;
+    return AiTurn.user(
+      text,
+      image: picture(json),
+      docPage: doc is Map && docImage != null
+          ? AiDocPage(
+              docId: '${doc['id']}',
+              page: (doc['p'] as num?)?.toInt() ?? 0,
+              label: '${doc['label'] ?? 'Document'}',
+              image: docImage,
             )
           : null,
     );

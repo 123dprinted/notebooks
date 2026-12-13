@@ -313,6 +313,51 @@ void main() {
     expect(ai.readsDocuments, isFalse);
   });
 
+  test('a page from the document viewer goes as a labeled picture', () async {
+    final page = AiDocPage(
+      docId: 'rev1',
+      page: 2,
+      label: 'Review 3, page 3',
+      image: AiImage(
+        png: Uint8List.fromList([137, 80, 78, 71, 7]),
+        width: 9,
+        height: 12,
+      ),
+    );
+    final ai = ServerAiHelper(baseUri: base);
+    reply = (200, message('Looks right.'));
+    await ai.ask(
+      AiRequest(
+        history: [
+          AiTurn.user('Q1?', docPage: page),
+          const AiTurn.assistant('Yes.'),
+        ],
+        prompt: 'And this?',
+        image: newWork,
+        docPage: page,
+      ),
+    );
+    final messages = (received.last.$2['messages'] as List).cast<Map>();
+    List<Object?> shape(Map m) => [
+      for (final b in (m['content'] as List).cast<Map>())
+        b['type'] == 'text' ? b['text'] : b['type'],
+    ];
+    expect(shape(messages.first), [
+      'Page from Review 3, page 3:',
+      'image',
+      'Q1?',
+    ]);
+    expect(shape(messages.last), [
+      'Page from Review 3, page 3:',
+      'image',
+      'My selected work:',
+      'image',
+      'And this?',
+    ]);
+    // No whole documents.
+    expect(jsonEncode(received.last.$2), isNot(contains('"document"')));
+  });
+
   test('a failed check keeps the local model in the menu', () async {
     Future<http.Response> Function() server = () async =>
         http.Response('{"app":"notebooks","ai":true,"local":"Gemma"}', 200);
@@ -485,6 +530,47 @@ void main() {
       await expectLater(ai.ask(request), failsWith('No local model'));
       expect(received.length, before);
     });
+  });
+
+  test('document pages count as pictures too', () {
+    final page = AiDocPage(
+      docId: 'd',
+      page: 0,
+      label: 'R, page 1',
+      image: image,
+    );
+    final json = aiRequestJson(
+      AiRequest(
+        image: newWork,
+        docPage: page,
+        history: [
+          for (var i = 0; i < 4; i++) ...[
+            AiTurn.user('q$i', image: image, docPage: page),
+            AiTurn.assistant('a$i'),
+          ],
+        ],
+        prompt: 'now?',
+      ),
+    );
+    expect(json['docLabel'], 'R, page 1');
+    final history = (json['history'] as List).cast<Map>();
+    // 2 new + 6 earlier = 8: the newest three turns' both, nothing older.
+    expect(
+      [
+        for (final t in history)
+          (t.containsKey('image'), t.containsKey('docImage')),
+      ],
+      [
+        (false, false),
+        (false, false),
+        (true, true),
+        (false, false),
+        (true, true),
+        (false, false),
+        (true, true),
+        (false, false),
+      ],
+    );
   });
 
   test('only the newest pictures are sent', () {

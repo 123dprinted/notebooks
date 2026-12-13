@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:notebooks/editing.dart';
 import 'package:notebooks/models.dart';
@@ -32,11 +33,31 @@ void main() {
     );
     final back = Notebook.fromJson(jsonDecode(jsonEncode(nb.toJson())));
     expect(back.docs.single.toJson(), nb.docs.single.toJson());
-    final page = NotebookPage(id: 'p', chatDocs: ['d1']);
-    expect(
-      NotebookPage.fromJson(jsonDecode(jsonEncode(page.toJson()))).chatDocs,
-      ['d1'],
+    final page = NotebookPage(id: 'p', chatDocs: ['d1'], chatDocPage: true)
+      ..chat.add(
+        AiTurn.user(
+          'Grade',
+          docPage: AiDocPage(
+            docId: 'd1',
+            page: 2,
+            label: 'Review, page 3',
+            image: AiImage(
+              png: Uint8List.fromList([1, 2]),
+              width: 3,
+              height: 4,
+            ),
+          ),
+        ),
+      );
+    final pageBack = NotebookPage.fromJson(
+      jsonDecode(jsonEncode(page.toJson())),
     );
+    expect(pageBack.chatDocs, ['d1']);
+    expect(pageBack.chatDocPage, isTrue);
+    final doc = pageBack.chat.single.docPage!;
+    expect((doc.docId, doc.page, doc.label), ('d1', 2, 'Review, page 3'));
+    expect(doc.image.png, [1, 2]);
+    expect(doc.image.width, 3);
     // Older notebooks and pages have none.
     final old = nb.toJson()..remove('docs');
     expect(Notebook.fromJson(old).docs, isEmpty);

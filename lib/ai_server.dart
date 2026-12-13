@@ -171,18 +171,26 @@ class ServerAiHelper implements AiHelper {
 /// their text. A long conversation stays affordable and quick to send.
 const aiMaxPictures = 8;
 
-/// The body of `POST /api/ai`.
+/// The body of `POST /api/ai`. Selections and document pages both count
+/// as pictures.
 Map<String, Object?> aiRequestJson(AiRequest request) {
-  var pictures = request.image == null ? 0 : 1;
+  var pictures =
+      (request.image == null ? 0 : 1) + (request.docPage == null ? 0 : 1);
+  bool room() => pictures < aiMaxPictures && ++pictures > 0;
   final history = <Map<String, Object?>>[];
   for (final turn in request.history.reversed) {
     final image = turn.image;
-    final send = image != null && pictures < aiMaxPictures;
-    if (send) pictures++;
+    final doc = turn.docPage;
+    final sendImage = image != null && room();
+    final sendDoc = doc != null && room();
     history.add({
       'role': turn.fromUser ? 'user' : 'assistant',
       'text': turn.text,
-      if (send) 'image': base64Encode(image.png),
+      if (sendImage) 'image': base64Encode(image.png),
+      if (sendDoc) ...{
+        'docImage': base64Encode(doc.image.png),
+        'docLabel': doc.label,
+      },
     });
   }
   return {
@@ -190,5 +198,9 @@ Map<String, Object?> aiRequestJson(AiRequest request) {
     'history': history.reversed.toList(),
     'prompt': request.prompt,
     if (request.image case final image?) 'image': base64Encode(image.png),
+    if (request.docPage case final doc?) ...{
+      'docImage': base64Encode(doc.image.png),
+      'docLabel': doc.label,
+    },
   };
 }

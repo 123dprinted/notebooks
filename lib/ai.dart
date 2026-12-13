@@ -8,7 +8,7 @@ import 'dart:ui' as ui;
 
 import 'models.dart';
 
-export 'models.dart' show AiImage, AiStats, AiTurn, DocRef;
+export 'models.dart' show AiDocPage, AiImage, AiStats, AiTurn, DocRef;
 import 'painting.dart';
 
 /// Everything an AI needs to answer: the conversation so far (the page's
@@ -18,6 +18,7 @@ import 'painting.dart';
 class AiRequest {
   const AiRequest({
     this.image,
+    this.docPage,
     required this.history,
     required this.prompt,
     this.instructions = aiInstructions,
@@ -26,6 +27,9 @@ class AiRequest {
 
   /// A new selection to ask about, or null for a follow-up.
   final AiImage? image;
+
+  /// A page of a document to send with the question, if any.
+  final AiDocPage? docPage;
 
   /// Earlier questions and answers on this page, oldest first.
   final List<AiTurn> history;
@@ -124,7 +128,8 @@ class PlaceholderAiHelper implements AiHelper {
     final image = request.image;
     final pictures =
         request.history.where((t) => t.image != null).length +
-        (image == null ? 0 : 1);
+        (image == null ? 0 : 1) +
+        (request.docPage == null ? 0 : 1);
     return AiAnswer(
       'AI isn\'t connected yet, so here is what would have been sent:\n'
       '${image == null ? '• no new selection' : '• your selection as a ${image.width} × ${image.height} px image (${(image.png.length / 1024).toStringAsFixed(0)} KB)'}\n'
@@ -153,9 +158,10 @@ const aiGradePrompt = 'Grade my work';
 /// Added to [aiInstructions] when documents go with the conversation.
 const aiDocumentInstructions = '''
 The student attached documents from their class, such as an assignment, a
-review, a worksheet or an answer key. They come first in the conversation;
-use them to know what the questions are and, if there is a key, what the
-right answers are. Refer to questions by their number in the document.
+review, a worksheet or an answer key. Whole documents come first in the
+conversation; single pages come as pictures labeled with the document and
+page. Use them to know what the questions are and, if there is a key, what
+the right answers are. Refer to questions by their number in the document.
 
 When the student asks you to grade their work, go through each answer you
 can see in their pictures: say which question it answers, whether it is

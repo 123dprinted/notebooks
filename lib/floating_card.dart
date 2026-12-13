@@ -1,7 +1,8 @@
 // The frame shared by the cards that float over the pages (the AI chat and
-// the document viewer): a rounded card you resize by pinching it with two
-// fingers or dragging its corner handle. The card's content says whether a
-// pinch is going on, so it can stop scrolling meanwhile.
+// the document viewer): a rounded card you resize by dragging its corner
+// handle or, if [FloatingFrame.pinchResize], by pinching it with two
+// fingers. The card's content says whether a pinch is going on, so it can
+// stop scrolling meanwhile.
 
 import 'dart:math' as math;
 
@@ -15,7 +16,12 @@ class FloatingFrame extends StatefulWidget {
     required this.onResize,
     required this.onResizeBy,
     required this.builder,
+    this.pinchResize = true,
   });
+
+  /// Whether a two-finger pinch resizes the card (the document viewer uses
+  /// pinching to zoom instead).
+  final bool pinchResize;
 
   final Size size;
 
@@ -37,7 +43,7 @@ class _FloatingFrameState extends State<FloatingFrame> {
   double _pinchSpan = 1;
 
   void _down(PointerDownEvent e) {
-    if (e.kind != PointerDeviceKind.touch) return;
+    if (e.kind != PointerDeviceKind.touch || !widget.pinchResize) return;
     _touches[e.pointer] = e.position;
     if (_touches.length == 2) {
       final [a, b] = _touches.values.toList();
@@ -100,7 +106,8 @@ class _FloatingFrameState extends State<FloatingFrame> {
               child: MouseRegion(
                 cursor: SystemMouseCursors.resizeDownRight,
                 child: SizedBox.square(
-                  dimension: 22,
+                  // Big enough to grab with a finger.
+                  dimension: 32,
                   child: CustomPaint(
                     painter: _GripPainter(scheme.onSurfaceVariant),
                   ),

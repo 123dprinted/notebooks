@@ -1,12 +1,15 @@
 // The document viewer: a floating card beside the pages that shows a PDF
 // attached to the notebook (e.g. a review from Canvas), so you can read the
-// questions while writing your answers. Pinch it or drag its corner to make
-// it bigger; the pages grow with it.
+// questions while writing your answers. Pinching zooms the document; drag
+// the card's corner to make it bigger. It reports the page in view, which a
+// chat can send to the AI instead of the whole PDF.
 
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'documents.dart';
@@ -31,8 +34,14 @@ class DocumentCard extends StatelessWidget {
     required this.chatPage,
     required this.inChat,
     required this.onToggleChat,
+    required this.page,
+    required this.onPage,
     this.attaching = false,
   });
+
+  /// The page of [current] in view (from 0), and when it changes.
+  final int page;
+  final void Function(DocRef doc, int page) onPage;
 
   /// The notebook's documents, and the one shown (null if there are none).
   final List<DocRef> docs;
@@ -66,6 +75,8 @@ class DocumentCard extends StatelessWidget {
       size: size,
       onResize: onResize,
       onResizeBy: onResizeBy,
+      // Pinching zooms the document instead.
+      pinchResize: false,
       builder: (context, pinching) {
         final theme = Theme.of(context);
         final scheme = theme.colorScheme;
@@ -111,8 +122,8 @@ class DocumentCard extends StatelessWidget {
                   : _PdfPages(
                       key: ValueKey(doc.id),
                       file: openFile(doc),
-                      pages: doc.pages,
-                      pinching: pinching,
+                      startPage: page,
+                      onPage: (i) => onPage(doc, i),
                     ),
             ),
           ],
@@ -139,8 +150,8 @@ class DocumentCard extends StatelessWidget {
         Text(
           doc == null
               ? 'None attached yet'
-              : '${doc.pages} page${doc.pages == 1 ? '' : 's'}'
-                    '${docs.length > 1 ? ' · ${docs.indexOf(doc) + 1} of ${docs.length}' : ''}',
+              : 'Page ${page + 1} of ${doc.pages}'
+                    '${docs.length > 1 ? ' · document ${docs.indexOf(doc) + 1} of ${docs.length}' : ''}',
           style: theme.textTheme.labelSmall?.copyWith(color: muted),
         ),
       ],
@@ -250,61 +261,239 @@ class _Empty extends StatelessWidget {
   }
 }
 
-/// The document's pages, one under the other, as wide as the card.
-class _PdfPages extends StatelessWidget {
+/// The document's pages, one under the other. Pinch to zoom (up to 5×),
+/// drag to move around, double-tap to zoom in or back out.
+class _PdfPages extends StatefulWidget {
   const _PdfPages({
     super.key,
     required this.file,
-    required this.pages,
-    required this.pinching,
+    required this.startPage,
+    required this.onPage,
   });
 
   final Future<PdfFile?> file;
-  final int pages;
-  final bool pinching;
+
+  /// The page to show first (from 0).
+  final int startPage;
+
+  /// The page in the middle of the view changed.
+  final ValueChanged<int> onPage;
+
+  @override
+  State<_PdfPages> createState() => _PdfPagesState();
+}
+
+class _PdfPagesState extends State<_PdfPages> {
+  static const _pad = 8.0;
+  static const _maxScale = 5.0;
+
+  final _transform = TransformationController();
+  PdfFile? _pdf;
+  double _aspect = kPageWidth / kPageHeight;
+  bool _loaded = false;
+  Object? _error;
+  Size _viewport = Size.zero;
+  bool _placed = false;
+  int _reported = -1;
+  Offset _doubleTapAt = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _transform.addListener(_track);
+    _open();
+  }
+
+  Future<void> _open() async {
+    try {
+      final pdf = await widget.file;
+      if (pdf != null && pdf.pageCount > 0) {
+        final size = await pdf.pageSize(0);
+        if (size.width > 0 && size.height > 0) {
+          _aspect = size.width / size.height;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _pdf = pdf;
+          _loaded = true;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  double get _pageWidth => math.max(1.0, _viewport.width - 2 * _pad);
+  double get _extent => _pageWidth / _aspect + _pad;
+  double get _contentHeight =>
+      _pad + (_pdf?.pageCount ?? 0) * _extent + 2 * _pad;
+  double get _scale => _transform.value.getMaxScaleOnAxis();
+
+  /// Tells which page is in the middle of the view.
+  void _track() {
+    final pdf = _pdf;
+    if (pdf == null || _viewport == Size.zero) return;
+    final scale = _scale;
+    final top = -_transform.value.getTranslation().y / scale;
+    final middle = top + _viewport.height / 2 / scale;
+    final page = ((middle - _pad) / _extent).floor().clamp(
+      0,
+      pdf.pageCount - 1,
+    );
+    if (page != _reported) {
+      _reported = page;
+      widget.onPage(page);
+    }
+  }
+
+  /// Keeps the content filling the view.
+  Matrix4 _clamped(double scale, double dx, double dy) {
+    final minX = math.min(0.0, _viewport.width - _viewport.width * scale);
+    final minY = math.min(0.0, _viewport.height - _contentHeight * scale);
+    return Matrix4.identity()
+      ..translateByDouble(dx.clamp(minX, 0.0), dy.clamp(minY, 0.0), 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  void _panBy(Offset delta) {
+    final t = _transform.value.getTranslation();
+    _transform.value = _clamped(_scale, t.x + delta.dx, t.y + delta.dy);
+  }
+
+  /// A mouse wheel scrolls (the viewer would zoom); with Ctrl it zooms.
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        HardwareKeyboard.instance.isControlPressed) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(
+      event,
+      (e) => _panBy(-(e as PointerScrollEvent).scrollDelta),
+    );
+  }
+
+  /// Double tap: zoom in at that spot, or back out to the full width.
+  void _doubleTap() {
+    final scale = _scale;
+    final t = _transform.value.getTranslation();
+    if (scale > 1.05) {
+      // Back to 1×, keeping the same part of the document in view.
+      final top = -t.y / scale;
+      _transform.value = _clamped(1, 0, -top);
+      return;
+    }
+    const zoom = 2.5;
+    final at = _doubleTapAt; // in the content's coordinates
+    final onScreen = Offset(t.x + at.dx * scale, t.y + at.dy * scale);
+    _transform.value = _clamped(
+      zoom,
+      onScreen.dx - at.dx * zoom,
+      onScreen.dy - at.dy * zoom,
+    );
+  }
+
+  /// Shows [widget.startPage] once the view's size is known.
+  void _place() {
+    if (_placed || _pdf == null || _viewport == Size.zero) return;
+    _placed = true;
+    final page = widget.startPage.clamp(0, _pdf!.pageCount - 1);
+    _transform.value = _clamped(1, 0, -(page * _extent));
+    _track();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return FutureBuilder(
-      future: file,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _Message(
-            snapshot.error is DocumentException
-                ? '${snapshot.error}'
-                : 'This PDF couldn\'t be shown.',
-          );
-        }
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final pdf = snapshot.data;
-        if (pdf == null) {
-          return const _Message(
-            'This PDF isn\'t on this device yet. It will appear once it has '
-            'synced from the server.',
-          );
-        }
-        return Container(
-          color: theme.colorScheme.surfaceContainerHighest,
-          child: LayoutBuilder(
-            builder: (context, constraints) => ListView.builder(
-              physics: pinching ? const NeverScrollableScrollPhysics() : null,
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
-              itemCount: pdf.pageCount,
-              itemBuilder: (context, i) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _PdfPage(
-                  pdf: pdf,
-                  index: i,
-                  width: math.max(1.0, constraints.maxWidth - 16),
+    final error = _error;
+    if (error != null) {
+      return _Message(
+        error is DocumentException ? '$error' : 'This PDF couldn\'t be shown.',
+      );
+    }
+    if (!_loaded) return const Center(child: CircularProgressIndicator());
+    final pdf = _pdf;
+    if (pdf == null) {
+      return const _Message(
+        'This PDF isn\'t on this device yet. It will appear once it has '
+        'synced from the server.',
+      );
+    }
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          if (size != _viewport) {
+            final first = _viewport == Size.zero;
+            _viewport = size;
+            if (first) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _place();
+              });
+            } else {
+              // Resized: keep the view inside the content.
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                final t = _transform.value.getTranslation();
+                _transform.value = _clamped(_scale, t.x, t.y);
+              });
+            }
+          }
+          return InteractiveViewer.builder(
+            transformationController: _transform,
+            minScale: 1,
+            maxScale: _maxScale,
+            boundaryMargin: EdgeInsets.zero,
+            builder: (context, viewport) {
+              final scale = _scale;
+              final top = viewport.point0.y < viewport.point2.y
+                  ? viewport.point0.y
+                  : viewport.point2.y;
+              final bottom = math.max(viewport.point0.y, viewport.point2.y);
+              final first = ((top - _pad) / _extent).floor().clamp(
+                0,
+                pdf.pageCount - 1,
+              );
+              final last = ((bottom - _pad) / _extent).ceil().clamp(
+                0,
+                pdf.pageCount - 1,
+              );
+              final pixels = (_pageWidth * scale * ratio).round();
+              return Listener(
+                onPointerSignal: _wheel,
+                child: GestureDetector(
+                  onDoubleTapDown: (d) => _doubleTapAt = d.localPosition,
+                  onDoubleTap: _doubleTap,
+                  child: SizedBox(
+                    width: size.width,
+                    height: _contentHeight,
+                    child: Stack(
+                      children: [
+                        for (var i = first; i <= last; i++)
+                          Positioned(
+                            key: ValueKey(i),
+                            left: _pad,
+                            top: _pad + i * _extent,
+                            width: _pageWidth,
+                            height: _extent - _pad,
+                            child: _PdfPage(pdf: pdf, index: i, pixels: pixels),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-        );
-      },
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
@@ -323,38 +512,35 @@ class _Message extends StatelessWidget {
   );
 }
 
-/// One page. It is drawn in steps of [_step] pixels, so resizing the card
-/// doesn't redraw it on every move; in between it is scaled.
+/// One page, drawn [pixels] wide. It is drawn in steps of [_step] pixels,
+/// so zooming doesn't redraw it on every move; in between it is scaled.
 class _PdfPage extends StatefulWidget {
-  const _PdfPage({required this.pdf, required this.index, required this.width});
+  const _PdfPage({
+    required this.pdf,
+    required this.index,
+    required this.pixels,
+  });
 
   final PdfFile pdf;
   final int index;
-  final double width;
+  final int pixels;
 
   @override
   State<_PdfPage> createState() => _PdfPageState();
 }
 
 class _PdfPageState extends State<_PdfPage> {
-  static const _step = 256;
+  static const _step = 384;
+
+  /// Safari refuses canvases much over 16 million pixels.
   static const _maxPixels = 2560;
 
-  ui.Size? _pageSize;
   ui.Image? _image;
   int _drawnAt = 0;
   int _wanted = 0;
   bool _drawing = false;
   bool _failed = false;
   bool _disposed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.pdf.pageSize(widget.index).then((size) {
-      if (!_disposed) setState(() => _pageSize = size);
-    }, onError: (_) {});
-  }
 
   @override
   void dispose() {
@@ -389,39 +575,28 @@ class _PdfPageState extends State<_PdfPage> {
 
   @override
   Widget build(BuildContext context) {
-    final ratio = MediaQuery.devicePixelRatioOf(context);
-    final pixels = math.min(
-      _maxPixels,
-      ((widget.width * ratio) / _step).ceil() * _step,
-    );
+    final pixels = math.min(_maxPixels, (widget.pixels / _step).ceil() * _step);
     if (pixels != _wanted && !_failed) {
       _wanted = pixels;
       scheduleMicrotask(_draw);
     }
-    final size = _pageSize;
-    final aspect = size == null || size.height <= 0
-        ? kPageWidth / kPageHeight
-        : size.width / size.height;
     final image = _image;
-    return AspectRatio(
-      aspectRatio: aspect,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.2),
-              blurRadius: 3,
-              offset: const Offset(0, 1),
-            ),
-          ],
-        ),
-        child: image != null
-            ? RawImage(image: image, fit: BoxFit.fill)
-            : _failed
-            ? const Center(child: Icon(Icons.broken_image_outlined))
-            : null,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.2),
+            blurRadius: 3,
+            offset: const Offset(0, 1),
+          ),
+        ],
       ),
+      child: image != null
+          ? RawImage(image: image, fit: BoxFit.contain)
+          : _failed
+          ? const Center(child: Icon(Icons.broken_image_outlined))
+          : null,
     );
   }
 }
