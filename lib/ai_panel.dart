@@ -429,6 +429,8 @@ class _AiCardState extends State<AiCard> {
             ),
           ),
         ),
+        if (_contextStats(chat) case final stats?)
+          _ContextMeter(stats: stats, name: chat.ai.name),
         if (docs.isNotEmpty) _DocumentChips(chat: chat, docs: docs),
         Expanded(
           child: ListView(
@@ -548,6 +550,82 @@ class _AiCardState extends State<AiCard> {
     );
   }
 }
+
+/// The stats of the conversation's last answer, if the AI that will answer
+/// next wrote it and said how full its context was (local models).
+AiStats? _contextStats(AiChat chat) {
+  for (final turn in chat.turns.reversed) {
+    if (turn.fromUser) continue;
+    final stats = turn.stats;
+    return turn.by == chat.ai.name && stats?.contextShare != null
+        ? stats
+        : null;
+  }
+  return null;
+}
+
+/// How full the local model's context was after its last answer, so it's
+/// clear when to clear the conversation before it runs out.
+class _ContextMeter extends StatelessWidget {
+  const _ContextMeter({required this.stats, required this.name});
+
+  final AiStats stats;
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final share = stats.contextShare!;
+    final color = share >= 0.9
+        ? scheme.error
+        : share >= 0.7
+        ? Colors.orange
+        : scheme.primary;
+    final style = theme.textTheme.labelSmall?.copyWith(
+      color: share >= 0.9 ? scheme.error : scheme.onSurfaceVariant,
+    );
+    return Tooltip(
+      message:
+          'How much of $name\'s memory (context) its last answer filled: '
+          'the conversation, pictures and its writing. When it\'s nearly '
+          'full, clear the conversation or switch to Claude.',
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+        child: Row(
+          children: [
+            Text('Context', style: style),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: share.clamp(0.0, 1.0),
+                  minHeight: 6,
+                  color: color,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(contextText(stats), style: style),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "12.3k / 22k · 56%"
+String contextText(AiStats stats) =>
+    '${_tokens(stats.usedTokens!)} / ${_tokens(stats.contextTokens!)} · '
+    '${(stats.contextShare! * 100).round()}%';
+
+String _tokens(int n) => n < 1000
+    ? '$n'
+    : n < 10000
+    ? '${(n / 1000).toStringAsFixed(1)}k'
+    : '${(n / 1000).round()}k';
 
 /// What a conversation sends of the notebook's documents: whole PDFs
 /// (chips to tick) or just the page open in the document viewer.
@@ -989,6 +1067,7 @@ List<(String, String)> aiStatsDetails(AiStats stats) {
     if (wrote.isNotEmpty) ('Writing', wrote),
     if (stats.thinkingPercent case final share?)
       ('Thinking', 'about $share% of the writing'),
+    if (stats.contextShare != null) ('Context', contextText(stats)),
     // Without the publisher: "unsloth/gemma-4" → "gemma-4".
     if (stats.model case final model?) ('Model', model.split('/').last),
   ];

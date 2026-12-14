@@ -59,6 +59,18 @@ void main() {
     localFile = File('${tmp.path}/local-model.json');
     fakeClaude = await HttpServer.bind('127.0.0.1', 0);
     fakeClaude.listen((req) async {
+      // llama.cpp's settings, asked for the context size.
+      if (req.method == 'GET' && req.uri.path == '/props') {
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'default_generation_settings': {'n_ctx': 22016},
+            }),
+          );
+        await req.response.close();
+        return;
+      }
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
       received.add((req.headers, body));
       req.response
@@ -484,6 +496,8 @@ void main() {
       expect((stats.outputPerSecond, stats.promptPerSecond), (60, 2000));
       expect(stats.thinkingPercent, inInclusiveRange(1, 99));
       expect(stats.model, 'me/qwen-test:Q4');
+      expect(stats.contextTokens, 22016);
+      expect(stats.usedTokens, 1800);
       expect(received.length, before + 1);
       final (headers, body) = received.last;
       expect(headers.value('x-api-key'), isNull);

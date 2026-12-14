@@ -5,7 +5,9 @@
 // It is set up by a small JSON file on the server (default
 // ~/.config/notebooks/local-model.json), read on every question:
 //   {"url": "http://my-computer:8080", "model": "model id", "name": "Qwen"}
-// "name" is what the app shows. Delete the file to turn the option off.
+// "name" is what the app shows. An optional "context" (tokens) gives the
+// model's context size for the app's context meter; without it, it's asked
+// from llama.cpp's /props. Delete the file to turn the option off.
 
 import 'dart:async';
 import 'dart:convert';
@@ -29,16 +31,23 @@ class LocalModel {
 
   final File configFile;
 
-  Future<({Uri url, String model, String name})?> _config() async {
+  Future<({Uri url, String model, String name, int? context})?>
+  _config() async {
     try {
       final json = jsonDecode(await configFile.readAsString());
       if (json is! Map) return null;
-      final (url, model, name) = (json['url'], json['model'], json['name']);
+      final (url, model, name, context) = (
+        json['url'],
+        json['model'],
+        json['name'],
+        json['context'],
+      );
       if (url is! String || model is! String) return null;
       return (
         url: Uri.parse(url.endsWith('/') ? url : '$url/'),
         model: model,
         name: name is String && name.isNotEmpty ? name : 'Local model',
+        context: context is num && context > 0 ? context.round() : null,
       );
     } on FileSystemException {
       return null;
@@ -73,7 +82,12 @@ class LocalModel {
         config.url.resolve('v1/chat/completions'),
         _request(config.model, question),
       ).timeout(localTimeout);
-      return _answer(name, status, json, clock.elapsed);
+      final took = clock.elapsed;
+      final context = status == 200
+          ? config.context ??
+                await _contextSize(client, config.url, config.model)
+          : null;
+      return _answer(name, status, json, took, context);
     } on TimeoutException {
       return (504, {'error': '$name took too long to answer. Try again.'});
     } on IOException catch (e) {
@@ -146,10 +160,40 @@ class LocalModel {
     }
   }
 
+  /// The context size (tokens) the model runs with, as llama.cpp's /props
+  /// says (in router mode, for [model]; behind llama-swap, through its
+  /// upstream path). Null if it can't tell.
+  Future<int?> _contextSize(HttpClient client, Uri url, String model) async {
+    final id = Uri.encodeComponent(model);
+    for (final path in ['props?model=$id', 'upstream/$id/props']) {
+      try {
+        final req = await client
+            .getUrl(url.resolve(path))
+            .timeout(const Duration(seconds: 3));
+        final res = await req.close().timeout(const Duration(seconds: 3));
+        final text = await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 3));
+        if (res.statusCode != 200) continue;
+        final json = jsonDecode(text);
+        final n = switch (json) {
+          {'default_generation_settings': {'n_ctx': final num n}} => n,
+          {'n_ctx': final num n} => n,
+          _ => null,
+        };
+        if (n != null && n > 0) return n.round();
+      } on Object {
+        // Try the next way, or go without.
+      }
+    }
+    return null;
+  }
+
   /// How the answer was made, for the app to show. [took] also covers
   /// loading the model. The rest is what a llama.cpp server reports; another
   /// server may leave out `timings`.
-  Map<String, Object?> _stats(Map json, Duration took) {
+  Map<String, Object?> _stats(Map json, Duration took, int? context) {
     final usage = json['usage'];
     final timings = json['timings'];
     Object? of(Object? map, String key) => map is Map ? map[key] : null;
@@ -185,6 +229,7 @@ class LocalModel {
       'outMs': ?whole(of(timings, 'predicted_ms')),
       if (thinking > 0) 'think': (thinking * 100).round(),
       if (model is String) 'model': model,
+      'ctx': ?context,
     };
   }
 
@@ -193,6 +238,7 @@ class LocalModel {
     int status,
     Object? json,
     Duration took,
+    int? context,
   ) {
     if (json
         case {
@@ -212,7 +258,7 @@ class LocalModel {
           200,
           {
             'text': stop == 'length' ? '$text\n\n$aiCutOff' : text,
-            'stats': _stats(json as Map, took),
+            'stats': _stats(json as Map, took, context),
           },
         );
       }

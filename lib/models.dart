@@ -310,6 +310,7 @@ class AiStats {
     this.outputMs,
     this.thinkingPercent,
     this.model,
+    this.contextTokens,
   });
 
   /// From sending the question to having the whole answer, in milliseconds;
@@ -331,6 +332,21 @@ class AiStats {
 
   /// The exact model, such as "gemma-4-26B:Q4_K_XL".
   final String? model;
+
+  /// The model's context size: how many tokens it can hold at once.
+  final int? contextTokens;
+
+  /// How much of the context this answer took at its fullest: everything it
+  /// read plus everything it wrote (thinking included).
+  int? get usedTokens => promptTokens == null && outputTokens == null
+      ? null
+      : (promptTokens ?? 0) + (outputTokens ?? 0);
+
+  /// [usedTokens] as a share of [contextTokens], from 0 to 1 (or more).
+  double? get contextShare =>
+      usedTokens == null || contextTokens == null || contextTokens! <= 0
+      ? null
+      : usedTokens! / contextTokens!;
 
   double? get outputPerSecond => _rate(outputTokens, outputMs);
   double? get promptPerSecond =>
@@ -355,6 +371,7 @@ class AiStats {
     'outMs': ?outputMs,
     'think': ?thinkingPercent,
     'model': ?model,
+    'ctx': ?contextTokens,
   };
 
   /// Null if [json] isn't stats.
@@ -375,6 +392,7 @@ class AiStats {
       outputMs: number('outMs'),
       thinkingPercent: number('think'),
       model: model is String ? model : null,
+      contextTokens: number('ctx'),
     );
   }
 }
