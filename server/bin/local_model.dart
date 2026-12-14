@@ -60,6 +60,32 @@ class LocalModel {
   /// The name to show in the app, or null if no local model is set up.
   Future<String?> name() async => (await _config())?.name;
 
+  /// The context size last seen, and when it was last asked for.
+  int? _context;
+  DateTime? _contextAsked;
+
+  /// The model's context size, for the app to show before the first answer:
+  /// from the settings file, else the last one seen. Asks llama.cpp again
+  /// in the background now and then, so a ping never waits for it.
+  Future<int?> context() async {
+    final config = await _config();
+    if (config == null) return null;
+    if (config.context case final n?) return n;
+    final now = DateTime.now();
+    final asked = _contextAsked;
+    if (asked == null || now.difference(asked) > const Duration(minutes: 5)) {
+      _contextAsked = now;
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 3);
+      unawaited(
+        _contextSize(client, config.url, config.model)
+            .then((n) => _context = n ?? _context)
+            .whenComplete(() => client.close(force: true)),
+      );
+    }
+    return _context;
+  }
+
   /// Answers [body]; the same shape of result as [ClaudeProxy.ask]. It never
   /// turns to Claude instead: that would cost money and send notes out.
   Future<(int, Map<String, Object?>)> ask(Object? body) async {
@@ -87,6 +113,7 @@ class LocalModel {
           ? config.context ??
                 await _contextSize(client, config.url, config.model)
           : null;
+      if (context != null) _context = context;
       return _answer(name, status, json, took, context);
     } on TimeoutException {
       return (504, {'error': '$name took too long to answer. Try again.'});

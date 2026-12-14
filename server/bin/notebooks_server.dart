@@ -12,7 +12,8 @@
 //
 // API (JSON):
 //   GET /api/ping                 {"app": "notebooks", "ai": is Claude set up,
-//                                 "local": local model's name, if set up}
+//                                 "local": local model's name, if set up,
+//                                 "localContext": its context size, if known}
 //   GET /api/manifest             {"n/<id>": [t, deleted], "p/<id>": ...}
 //   GET /api/rec/<kind>/<id>      the record
 //   PUT /api/rec/<kind>/<id>      store {t, d, body} if t is not older than
@@ -185,6 +186,7 @@ class NotesServer {
         'app': 'notebooks',
         'ai': await _ai?.isConfigured() ?? false,
         'local': ?await _local?.name(),
+        'localContext': ?await _local?.context(),
         'build': ?await _build(),
       });
     } else if (route == 'ai' && request.method == 'POST') {

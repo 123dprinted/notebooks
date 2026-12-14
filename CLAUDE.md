@@ -282,3 +282,7 @@ backup as an export/import file. Deferred: highlighter, PDF export.
    `props?model=<id>` then llama-swap's `upstream/<id>/props`) → `AiStats.contextTokens`. The chat
    card's header shows `_ContextMeter`, a ring with the percentage inside (read + written tokens of
    the last answer / context; orange from 70%, red from 90%; tap for the numbers) when that answer came from the AI now chosen.
+   Before any answer it shows 0 ("–" if only older answers without `ctx`), using
+   `AiHelper.contextTokens`: ping's `localContext` (the server asks `/props` in the background at
+   most every 5 min, so ping never waits) or the last answer's, remembered in setting
+   `aiLocalContext`.

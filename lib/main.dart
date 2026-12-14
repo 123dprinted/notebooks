@@ -35,6 +35,8 @@ Future<void> main() async {
     onModelChanged: (id) => store.setSetting('aiModel', id),
     localName: store.setting<String?>('aiLocalName', null),
     onLocalChanged: (name) => store.setSetting('aiLocalName', name ?? false),
+    localContext: store.setting<int?>('aiLocalContext', null),
+    onLocalContext: (tokens) => store.setSetting('aiLocalContext', tokens),
   )..check();
   AppLifecycleListener(onResume: ai.check);
   final updates = UpdateChecker(baseUri: Uri.base)..start();

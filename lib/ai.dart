@@ -84,6 +84,10 @@ abstract interface class AiHelper {
   /// Whether the chosen AI can read attached documents (PDFs).
   bool get readsDocuments;
 
+  /// The chosen AI's context size in tokens, if it is a local model and
+  /// it's known (shown by the chat card's context dial).
+  int? get contextTokens;
+
   /// Returns the answer, or throws an [AiException] with a message for
   /// the student.
   Future<AiAnswer> ask(AiRequest request);
@@ -109,6 +113,9 @@ class PlaceholderAiHelper implements AiHelper {
 
   @override
   bool get readsDocuments => true;
+
+  @override
+  int? get contextTokens => null;
 
   @override
   List<AiModel> get models => const [];

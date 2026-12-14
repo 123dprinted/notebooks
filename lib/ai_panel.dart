@@ -375,8 +375,12 @@ class _AiCardState extends State<AiCard> {
                     ],
                   ),
                 ),
-                if (_contextStats(chat) case final stats?)
-                  _ContextMeter(stats: stats, name: chat.ai.name),
+                if (_contextUse(chat) case final use?)
+                  _ContextMeter(
+                    used: use.used,
+                    size: use.context,
+                    name: chat.ai.name,
+                  ),
                 if (!chat.ai.isConnected)
                   Tooltip(
                     message: '${chat.ai.name} isn\'t set up on the server',
@@ -551,47 +555,65 @@ class _AiCardState extends State<AiCard> {
   }
 }
 
-/// The stats of the conversation's last answer, if the AI that will answer
-/// next wrote it and said how full its context was (local models).
-AiStats? _contextStats(AiChat chat) {
+/// How full the context of the AI that answers next is: its last answer's
+/// stats, or for a conversation it hasn't answered yet, 0 (nothing asked) or
+/// unknown (used: null). Null when there's nothing to show (Claude, or a
+/// local model whose context size isn't known).
+({int? used, int context})? _contextUse(AiChat chat) {
   for (final turn in chat.turns.reversed) {
     if (turn.fromUser) continue;
-    final stats = turn.stats;
-    return turn.by == chat.ai.name && stats?.contextShare != null
-        ? stats
-        : null;
+    if (turn.stats case final stats?
+        when turn.by == chat.ai.name && stats.contextShare != null) {
+      return (used: stats.usedTokens, context: stats.contextTokens!);
+    }
+    break;
   }
-  return null;
+  final context = chat.ai.contextTokens;
+  if (context == null) return null;
+  return (
+    used: chat.turns.any((t) => !t.fromUser) ? null : 0,
+    context: context,
+  );
 }
 
 /// How full the local model's context was after its last answer, as a ring
 /// with the percentage inside, so it's clear when to clear the conversation
 /// before it runs out. Sits in the card's header.
 class _ContextMeter extends StatelessWidget {
-  const _ContextMeter({required this.stats, required this.name});
+  const _ContextMeter({
+    required this.used,
+    required this.size,
+    required this.name,
+  });
 
-  final AiStats stats;
+  /// Null when it isn't known (its answers here are from before the dial).
+  final int? used;
+  final int size;
   final String name;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final share = stats.contextShare!;
+    final used = this.used;
+    final share = used == null ? 0.0 : used / size;
     final color = share >= 0.9
         ? scheme.error
         : share >= 0.7
         ? Colors.orange
         : scheme.primary;
     final percent = (share * 100).round();
+    final numbers = used == null
+        ? 'Context: ${_tokens(size)} tokens (ask again to measure)'
+        : 'Context: ${contextText(used, size)}';
     return Tooltip(
       message:
-          'Context: ${contextText(stats)}\n'
+          '$numbers\n'
           'How much of $name\'s memory its last answer filled.\n'
           'When it\'s nearly full, clear the conversation.',
       triggerMode: TooltipTriggerMode.tap,
       child: Semantics(
-        label: 'Context $percent% full',
+        label: used == null ? 'Context unknown' : 'Context $percent% full',
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: SizedBox.square(
@@ -609,7 +631,7 @@ class _ContextMeter extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${percent.clamp(0, 999)}',
+                  used == null ? '–' : '${percent.clamp(0, 999)}',
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                     color: share >= 0.9 ? scheme.error : scheme.onSurface,
@@ -625,9 +647,8 @@ class _ContextMeter extends StatelessWidget {
 }
 
 /// "12.3k / 22k · 56%"
-String contextText(AiStats stats) =>
-    '${_tokens(stats.usedTokens!)} / ${_tokens(stats.contextTokens!)} · '
-    '${(stats.contextShare! * 100).round()}%';
+String contextText(int used, int context) =>
+    '${_tokens(used)} / ${_tokens(context)} · ${(used * 100 / context).round()}%';
 
 String _tokens(int n) => n < 1000
     ? '$n'
@@ -1075,7 +1096,8 @@ List<(String, String)> aiStatsDetails(AiStats stats) {
     if (wrote.isNotEmpty) ('Writing', wrote),
     if (stats.thinkingPercent case final share?)
       ('Thinking', 'about $share% of the writing'),
-    if (stats.contextShare != null) ('Context', contextText(stats)),
+    if (stats.contextShare != null)
+      ('Context', contextText(stats.usedTokens!, stats.contextTokens!)),
     // Without the publisher: "unsloth/gemma-4" → "gemma-4".
     if (stats.model case final model?) ('Model', model.split('/').last),
   ];

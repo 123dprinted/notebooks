@@ -18,6 +18,8 @@ class ServerAiHelper implements AiHelper {
     this.onModelChanged,
     this._localName,
     this.onLocalChanged,
+    this._localContext,
+    this.onLocalContext,
   }) : _api = baseUri.resolve('api/'),
        _client = client ?? http.Client();
 
@@ -39,6 +41,19 @@ class ServerAiHelper implements AiHelper {
   /// Called when the server has another local model, or none any more.
   final ValueChanged<String?>? onLocalChanged;
 
+  /// The local model's context size, as last heard from the server or an
+  /// answer; remembered like [_localName].
+  int? _localContext;
+
+  /// Called with a newly heard context size, to remember it.
+  final ValueChanged<int>? onLocalContext;
+
+  void _heardContext(int? tokens) {
+    if (tokens == null || tokens <= 0 || tokens == _localContext) return;
+    _localContext = tokens;
+    onLocalContext?.call(tokens);
+  }
+
   final Uri _api;
   final http.Client _client;
 
@@ -57,6 +72,9 @@ class ServerAiHelper implements AiHelper {
 
   @override
   bool get readsDocuments => _model != localId;
+
+  @override
+  int? get contextTokens => _model == localId ? _localContext : null;
 
   @override
   List<AiModel> get models => [
@@ -101,6 +119,9 @@ class ServerAiHelper implements AiHelper {
       if (_isNotesServer && name != _localName) {
         _localName = name;
         onLocalChanged?.call(name);
+      }
+      if (json case {'localContext': final num n} when _isNotesServer) {
+        _heardContext(n.round());
       }
     } catch (_) {
       // Offline or no server: leave the last answer as it was.
@@ -155,10 +176,9 @@ class ServerAiHelper implements AiHelper {
       json = null;
     }
     if (res.statusCode == 200 && json is Map && json['text'] is String) {
-      return AiAnswer(
-        json['text'] as String,
-        stats: AiStats.fromJson(json['stats']),
-      );
+      final stats = AiStats.fromJson(json['stats']);
+      if (model == localId) _heardContext(stats?.contextTokens);
+      return AiAnswer(json['text'] as String, stats: stats);
     }
     if (json is Map && json['error'] is String) {
       throw AiException(json['error'] as String);

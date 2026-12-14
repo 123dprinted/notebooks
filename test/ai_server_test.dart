@@ -470,6 +470,25 @@ void main() {
       expect(chosen, ['local']);
     });
 
+    test('ping tells its context size, once the server has asked', () async {
+      await setUpLocal();
+      final heard = <int>[];
+      final ai = ServerAiHelper(
+        baseUri: base,
+        model: ServerAiHelper.localId,
+        onLocalContext: heard.add,
+      );
+      // The first ping only starts the server asking llama.cpp.
+      for (var i = 0; i < 20 && ai.contextTokens == null; i++) {
+        await ai.check();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(ai.contextTokens, 22016);
+      expect(heard, [22016]);
+      ai.model = ServerAiHelper.claudeId;
+      expect(ai.contextTokens, isNull);
+    });
+
     test('questions go to it, with the newest three pictures', () async {
       await setUpLocal();
       final ai = ServerAiHelper(baseUri: base, model: ServerAiHelper.localId);
@@ -498,6 +517,8 @@ void main() {
       expect(stats.model, 'me/qwen-test:Q4');
       expect(stats.contextTokens, 22016);
       expect(stats.usedTokens, 1800);
+      // Remembered for the context dial.
+      expect(ai.contextTokens, 22016);
       expect(received.length, before + 1);
       final (headers, body) = received.last;
       expect(headers.value('x-api-key'), isNull);
