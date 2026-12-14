@@ -758,9 +758,9 @@ class _NotebookScreenState extends State<NotebookScreen>
   }
 
   /// Where a quick swipe from [pixels] at [velocity] should land, or null
-  /// to just let the strip coast. A flip moves exactly one page from where
-  /// the drag began, so a page you placed off center stays off center; it
-  /// never re-centers. No flips when zoomed in past the window width (you
+  /// to just let the strip coast. A flip turns to the next page from the one
+  /// in the middle when the drag began, and centers it (even if you had
+  /// pushed the last one off center). No flips when zoomed in past the window width (you
   /// pan across a big page instead), nor past the first or last page.
   double? _flipTarget(double pixels, double velocity) {
     if (_viewport == Size.zero || velocity.abs() < _flipVelocity) return null;
@@ -772,14 +772,16 @@ class _NotebookScreenState extends State<NotebookScreen>
     final current = ((start + _viewport.width / 2 - _endPad(w)) / e)
         .floor()
         .clamp(0, _stripItems - 1);
-    // One page on from the start, or further if the drag already went past.
-    var steps = 1;
-    while ((start + dir * steps * e - pixels) * dir < 0) {
-      steps++;
+    // The next page, or further if the drag already went past where that
+    // one sits centered.
+    var target = current + dir;
+    while (target >= 0 &&
+        target < _stripItems &&
+        (_pageOffset(target) - pixels) * dir < 0) {
+      target += dir;
     }
-    final target = current + dir * steps;
     if (target < 0 || target >= _stripItems) return null;
-    return start + dir * steps * e;
+    return _pageOffset(target);
   }
 
   /// Scrolls the strip so page [index] is in view.

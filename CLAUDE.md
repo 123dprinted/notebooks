@@ -121,8 +121,9 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   4–60, divided by zoom so it stays the same size on screen). Debounced autosave (600 ms, plus on
   app hide). Pages sit side by side in a horizontal `ListView` (inside a vertical scroll view);
   `_PageSnapPhysics` flips one page on a quick swipe (over `_flipVelocity`) while a page fits
-  the window (`_flipTarget`). A flip moves exactly one page from where the drag began
-  (`_dragStart`), so it never re-centers. Slow drags and zooms leave the view where it is. The
+  the window (`_flipTarget`). A flip turns one page from the one centered when the drag
+  began (`_dragStart`) and centers the new page horizontally (`_pageOffset`; the user asked for
+  this 2026-12-13, before it kept the offset). Slow drags and zooms leave the view where it is. The
   strip has half a window of free space on every side (`_endPad`, `_slackY`), so pages can be
   pushed anywhere without bouncing back; the scroll controllers start on page 1 via
   `_StartOffsetController`. There is no add-page button: once
