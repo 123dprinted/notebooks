@@ -65,7 +65,11 @@ python3 -m http.server 8765 --bind 0.0.0.0 --directory build/web   # serve for t
   "Page from <doc>, page N:". Unlike whole PDFs it also goes to the local model. Document pages
   count toward `aiMaxPictures`.
   Layout per notebook (2026-12-13, per device, setting `layout/<notebook id>`, JSON from
-  `_layoutJson`): viewer open / document / place / size, each document's exact view (`DocView`:
+  `_layoutJson`): the page zoom (`zoom`; the global `zoom` setting is only the default for
+  notebooks without one) and the spot in the window's middle (`view`, `_view`: x in page extents
+  from the first page, y as a share of the paper height, so it survives other zooms and window
+  sizes; the scroll controllers start there via `_startX`/`_startY`, and their listeners
+  (`_viewMoved`) save it a second after scrolling stops), viewer open / document / place / size, each document's exact view (`DocView`:
   top in pages, left share, zoom; `_docView`) and page, and the AI card's page / minimized /
   place / size. Saved a second after it stops changing (checked after every build and on each
   viewer move), on close and when the app is hidden; restored in `initState`; deleted with the

@@ -94,10 +94,13 @@ class _NotebookScreenState extends State<NotebookScreen>
   bool _deletedElsewhere = false;
   final _penDown = ValueNotifier<bool>(false);
   final _pinching = ValueNotifier<bool>(false);
-  // They start with the first page in view (see [_pageOffset]); the
-  // viewport size is known by the time they attach.
-  late final _hScroll = _StartOffsetController(() => _pageOffset(0));
-  late final _vScroll = _StartOffsetController(() => _slackY);
+  // They start with the first page in view (see [_pageOffset]), or where
+  // this notebook was last left ([_view]); the viewport size is known by
+  // the time they attach.
+  late final _hScroll = _StartOffsetController(_startX)
+    ..addListener(_viewMoved);
+  late final _vScroll = _StartOffsetController(_startY)
+    ..addListener(_viewMoved);
   final _touches = <int, Offset>{};
   final _pens = <int>{};
   _Pinch? _pinch;
@@ -144,6 +147,12 @@ class _NotebookScreenState extends State<NotebookScreen>
 
   /// Exactly where each document was being read, and how zoomed.
   final _docView = <String, DocView>{};
+
+  /// The spot in the middle of the window, independent of zoom and window
+  /// size: x in page widths (with their gaps) from the first page, y as a
+  /// share of the paper's height. Kept up to date while scrolling, so it can
+  /// still be saved once the scroll views are gone.
+  ({double x, double y})? _view;
 
   /// The cards' layout as last saved (see [_layoutJson]).
   String? _savedLayout;
@@ -256,14 +265,20 @@ class _NotebookScreenState extends State<NotebookScreen>
 
   // ---- Layout (per notebook, on this device) ----
 
-  /// Where the document viewer and AI card are, what they show, and where
-  /// each document was being read. Kept per device, as screens differ.
+  /// The zoom and the part of the pages in view, where the document viewer
+  /// and AI card are, what they show, and where each document was being
+  /// read. Kept per device, as screens differ.
   String get _layoutKey => 'layout/${_notebook.id}';
 
   String _layoutJson() {
     List<double>? pair(double? a, double? b) =>
         a == null || b == null ? null : [_round(a), _round(b)];
+    final view = _currentView();
     return jsonEncode({
+      'zoom': _round(_zoom, 1000),
+      'view': ?(view == null
+          ? null
+          : [_round(view.x, 1000), _round(view.y, 1000)]),
       'docs': _docsOpen,
       'doc': ?_docId,
       'docPos': ?pair(_docPos?.dx, _docPos?.dy),
@@ -294,6 +309,12 @@ class _NotebookScreenState extends State<NotebookScreen>
         final o? => Size(o.dx, o.dy),
         null => null,
       };
+      if (json['zoom'] case final num zoom) {
+        _zoom = zoom.toDouble().clamp(minZoom, maxZoom);
+      }
+      if (json['view'] case [final num x, final num y]) {
+        _view = (x: x.toDouble(), y: y.toDouble());
+      }
       final docs = {for (final d in _notebook.docs) d.id};
       _docsOpen = json['docs'] == true;
       final doc = json['doc'];
@@ -333,6 +354,49 @@ class _NotebookScreenState extends State<NotebookScreen>
     if (_layoutJson() == _savedLayout) return;
     _layoutTimer?.cancel();
     _layoutTimer = Timer(const Duration(seconds: 1), _saveLayout);
+  }
+
+  /// Updates [_view] from the scroll views, if they are there.
+  ({double x, double y})? _currentView() {
+    if (_hScroll.hasClients && _vScroll.hasClients && _viewport != Size.zero) {
+      final w = _pageWidth(_zoom);
+      _view = (
+        x:
+            (_hScroll.offset + _viewport.width / 2 - _endPad(w)) /
+            _itemExtent(w),
+        y:
+            (_vScroll.offset + _viewport.height / 2 - _pageTop) /
+            _paperHeight(w),
+      );
+    }
+    return _view;
+  }
+
+  /// The strip scrolled: save where it is once it rests (checking costs
+  /// too much to do on every move).
+  void _viewMoved() {
+    _currentView();
+    _layoutTimer?.cancel();
+    _layoutTimer = Timer(const Duration(seconds: 1), _saveLayout);
+  }
+
+  /// The scroll offsets that bring back [_view], else the first page.
+  double _startX() {
+    final view = _view;
+    if (view == null || _viewport == Size.zero) return _pageOffset(0);
+    final w = _pageWidth(_zoom);
+    return (_endPad(w) + view.x * _itemExtent(w) - _viewport.width / 2)
+        .clamp(0.0, math.max(0.0, _stripWidth(w) - _viewport.width))
+        .toDouble();
+  }
+
+  double _startY() {
+    final view = _view;
+    if (view == null || _viewport == Size.zero) return _slackY;
+    final w = _pageWidth(_zoom);
+    return (_pageTop + view.y * _paperHeight(w) - _viewport.height / 2)
+        .clamp(0.0, math.max(0.0, _stripHeight(w) - _viewport.height))
+        .toDouble();
   }
 
   void _saveLayout() {

@@ -586,10 +586,9 @@ class _ContextMeter extends StatelessWidget {
     final percent = (share * 100).round();
     return Tooltip(
       message:
-          'Context: ${contextText(stats)} tokens. How much of $name\'s '
-          'memory its last answer filled (the conversation, pictures and '
-          'its writing). When it\'s nearly full, clear the conversation or '
-          'switch to Claude.',
+          'Context: ${contextText(stats)}\n'
+          'How much of $name\'s memory its last answer filled.\n'
+          'When it\'s nearly full, clear the conversation.',
       triggerMode: TooltipTriggerMode.tap,
       child: Semantics(
         label: 'Context $percent% full',
