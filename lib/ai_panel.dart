@@ -609,7 +609,7 @@ class _ContextMeter extends StatelessWidget {
     return Tooltip(
       message:
           '$numbers\n'
-          'How much of $name\'s memory its last answer filled.\n'
+          'How much of $name\'s memory this conversation fills.\n'
           'When it\'s nearly full, clear the conversation.',
       triggerMode: TooltipTriggerMode.tap,
       child: Semantics(

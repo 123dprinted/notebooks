@@ -516,7 +516,11 @@ void main() {
       expect(stats.thinkingPercent, inInclusiveRange(1, 99));
       expect(stats.model, 'me/qwen-test:Q4');
       expect(stats.contextTokens, 22016);
-      expect(stats.usedTokens, 1800);
+      // What it read plus the answer, without the thinking.
+      expect(
+        stats.usedTokens,
+        1200 + (600 * (100 - stats.thinkingPercent!) / 100).round(),
+      );
       // Remembered for the context dial.
       expect(ai.contextTokens, 22016);
       expect(received.length, before + 1);

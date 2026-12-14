@@ -336,11 +336,17 @@ class AiStats {
   /// The model's context size: how many tokens it can hold at once.
   final int? contextTokens;
 
-  /// How much of the context this answer took at its fullest: everything it
-  /// read plus everything it wrote (thinking included).
-  int? get usedTokens => promptTokens == null && outputTokens == null
-      ? null
-      : (promptTokens ?? 0) + (outputTokens ?? 0);
+  /// How much of the context the conversation takes up after this answer:
+  /// everything it read (the whole conversation, pictures and instructions)
+  /// plus the answer itself. Its thinking is left out: it isn't sent back
+  /// with the next question, so counting it made the dial drop when a
+  /// question needed less thinking than the last. (How much was thinking is
+  /// estimated from its length.)
+  int? get usedTokens {
+    if (promptTokens == null && outputTokens == null) return null;
+    final answer = (outputTokens ?? 0) * (100 - (thinkingPercent ?? 0)) / 100;
+    return (promptTokens ?? 0) + answer.round();
+  }
 
   /// [usedTokens] as a share of [contextTokens], from 0 to 1 (or more).
   double? get contextShare =>
