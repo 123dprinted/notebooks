@@ -375,6 +375,8 @@ class _AiCardState extends State<AiCard> {
                     ],
                   ),
                 ),
+                if (_contextStats(chat) case final stats?)
+                  _ContextMeter(stats: stats, name: chat.ai.name),
                 if (!chat.ai.isConnected)
                   Tooltip(
                     message: '${chat.ai.name} isn\'t set up on the server',
@@ -429,8 +431,6 @@ class _AiCardState extends State<AiCard> {
             ),
           ),
         ),
-        if (_contextStats(chat) case final stats?)
-          _ContextMeter(stats: stats, name: chat.ai.name),
         if (docs.isNotEmpty) _DocumentChips(chat: chat, docs: docs),
         Expanded(
           child: ListView(
@@ -564,8 +564,9 @@ AiStats? _contextStats(AiChat chat) {
   return null;
 }
 
-/// How full the local model's context was after its last answer, so it's
-/// clear when to clear the conversation before it runs out.
+/// How full the local model's context was after its last answer, as a ring
+/// with the percentage inside, so it's clear when to clear the conversation
+/// before it runs out. Sits in the card's header.
 class _ContextMeter extends StatelessWidget {
   const _ContextMeter({required this.stats, required this.name});
 
@@ -582,34 +583,42 @@ class _ContextMeter extends StatelessWidget {
         : share >= 0.7
         ? Colors.orange
         : scheme.primary;
-    final style = theme.textTheme.labelSmall?.copyWith(
-      color: share >= 0.9 ? scheme.error : scheme.onSurfaceVariant,
-    );
+    final percent = (share * 100).round();
     return Tooltip(
       message:
-          'How much of $name\'s memory (context) its last answer filled: '
-          'the conversation, pictures and its writing. When it\'s nearly '
-          'full, clear the conversation or switch to Claude.',
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
-        child: Row(
-          children: [
-            Text('Context', style: style),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(3),
-                child: LinearProgressIndicator(
-                  value: share.clamp(0.0, 1.0),
-                  minHeight: 6,
-                  color: color,
-                  backgroundColor: scheme.surfaceContainerHighest,
+          'Context: ${contextText(stats)} tokens. How much of $name\'s '
+          'memory its last answer filled (the conversation, pictures and '
+          'its writing). When it\'s nearly full, clear the conversation or '
+          'switch to Claude.',
+      triggerMode: TooltipTriggerMode.tap,
+      child: Semantics(
+        label: 'Context $percent% full',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: SizedBox.square(
+            dimension: 34,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: CircularProgressIndicator(
+                    value: share.clamp(0.0, 1.0),
+                    strokeWidth: 3.5,
+                    strokeCap: StrokeCap.round,
+                    color: color,
+                    backgroundColor: scheme.outlineVariant,
+                  ),
                 ),
-              ),
+                Text(
+                  '${percent.clamp(0, 999)}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: share >= 0.9 ? scheme.error : scheme.onSurface,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            Text(contextText(stats), style: style),
-          ],
+          ),
         ),
       ),
     );

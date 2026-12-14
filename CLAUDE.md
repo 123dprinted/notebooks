@@ -276,5 +276,5 @@ backup as an export/import file. Deferred: highlighter, PDF export.
    Context meter (2026-12-13): the server adds `ctx` (the model's context size: `"context"` in
    `local-model.json`, else llama.cpp's `/props` `default_generation_settings.n_ctx`, tried as
    `props?model=<id>` then llama-swap's `upstream/<id>/props`) → `AiStats.contextTokens`. The chat
-   card shows `_ContextMeter` under the header (read + written tokens of the last answer / context;
-   orange from 70%, red from 90%) when that answer came from the AI now chosen.
+   card's header shows `_ContextMeter`, a ring with the percentage inside (read + written tokens of
+   the last answer / context; orange from 70%, red from 90%; tap for the numbers) when that answer came from the AI now chosen.
